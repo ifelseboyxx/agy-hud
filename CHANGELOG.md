@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.2] - 2026-12-02
+
+### Highlights
+
+- Align context budget pressure reporting across the HUD status line, OSC 8 Markdown snapshot, CLI inspector (`agy-hud` / `-p`), compaction summaries, and subagent rollups when server-reported `providerInputTokens` exceeds local estimates.
+- Expand Context Breakdown from 6 to 10 host-aligned categories (`Subagents`, `Workflows`, `Plugins`, `Flows`), calibrate post-compaction estimates to the host `(bytes + 2) / 3` counter, and bump telemetry cache to `v4` while keeping `v3` strictly as an offline fallback.
+- Harden read-only SQLite access with bounded `os.tmpdir()` snapshots (closing the symlink TOCTOU window on non-WAL databases), version-tagged summary-DB child-link caching, and cold-read degradation guards that suppress `/1M` fallback flicker.
+
+### Fixed
+
+- **hud**: Align context pressure display (`max(ctxUsed, providerInputTokens)`), 10-category context breakdown, host compaction estimation, `v4` telemetry cache upgrade with `v3` fallback-only guard, stacked context bar allocation/color distinctness, wrapped `metaNotes`, and bounded read-only SQLite temp snapshots across all three surfaces ([076f191](https://github.com/ifelseboyxx/agy-hud/commit/076f1914ec6e742cab661180c23710411b2b09a4)).
+
 ## [v0.1.1] - 2026-11-28
 
 ### Highlights
@@ -37,6 +49,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Configuration, Profiles & Safe Installer (`dist/cli.mjs`, `scripts/install.mjs`)**: Interactive two-tier `configure -i` TUI, deterministic offline `preview`, sanitized `export-profile` / `import-profile`, unified `/hud` skill, read-only `doctor` CLI storage health diagnostics, ownership-gated `wire` / `unwire` / `--purge`, and atomic rollback on failure.
 - **Zero-Build Distribution & Release Pipeline**: Standalone 5-file `dist/` build with `100755` executable modes, `pnpm dist:check`, `pnpm validate:plugin`, and zero-dependency `pnpm release` workflow (`prepare` / `tag` / `notes`).
 
-[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.2...HEAD
+[v0.1.2]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.1...v0.1.2
 [v0.1.1]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.0...v0.1.1
 [v0.1.0]: https://github.com/ifelseboyxx/agy-hud/releases/tag/v0.1.0
