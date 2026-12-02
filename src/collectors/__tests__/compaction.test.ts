@@ -7,28 +7,10 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import { formatContextCapacity } from '../../render/telemetry-format.ts';
 import type { StatusLineData } from '../../types.ts';
-import { computeCompactedUsed, estimateCjkAwareTokens, isCompactionActive } from '../compaction.ts';
+import { computeCompactedUsed, estimateByteApproxTokens, isCompactionActive } from '../compaction.ts';
 import { parseGenMetadataBlob, parseKvStepIdx } from '../proto.ts';
 import { loadSessionTelemetry } from '../telemetry.ts';
-
-function encodeVarint(value: number): number[] {
-  const bytes: number[] = [];
-  let v = BigInt(value);
-  while (v >= 0x80n) {
-    bytes.push(Number((v & 0x7fn) | 0x80n));
-    v >>= 7n;
-  }
-  bytes.push(Number(v));
-  return bytes;
-}
-
-function encodeFieldBytes(fieldNum: number, payload: number[]): number[] {
-  return [...encodeVarint((fieldNum << 3) | 2), ...encodeVarint(payload.length), ...payload];
-}
-
-function encodeFieldVarint(fieldNum: number, value: number): number[] {
-  return [...encodeVarint((fieldNum << 3) | 0), ...encodeVarint(value)];
-}
+import { encodeFieldBytes, encodeFieldVarint } from './proto-wire-test-helpers.ts';
 
 function encodeKv(key: string, val: string): number[] {
   const enc = new TextEncoder();
@@ -120,12 +102,12 @@ void describe('post-compact telemetry detection', () => {
     };
     const compactedTel = loadSessionTelemetry(cliHome, staleStdin);
     assert.equal(compactedTel.compacted, true);
-    // overhead = (12_000 + 260_000) - 251_000 = 21_000; 16_000 / 4 = 4_000 -> 25_000
-    assert.equal(compactedTel.ctxUsed, 25_000);
-    assert.ok(formatContextCapacity(staleStdin.context_window, compactedTel).includes('(~25k/512k)'));
+    // overhead = (12_000 + 260_000) - 251_000 = 21_000; floor((16_000 + 2) / 3) = 5_334 -> 26_334
+    assert.equal(compactedTel.ctxUsed, 26_334);
+    assert.ok(formatContextCapacity(staleStdin.context_window, compactedTel).includes('(~26k/512k)'));
 
     const cachedJson = JSON.parse(readFileSync(cacheFile, 'utf8')) as { v?: number; ckpt?: { idx?: number } };
-    assert.equal(cachedJson.v, 3);
+    assert.equal(cachedJson.v, 4);
     assert.equal(cachedJson.ckpt?.idx, 156);
 
     // Next user turn adds gen_metadata row with stepIdx=157 > ckpt.idx=156.
@@ -174,9 +156,10 @@ void describe('post-compact telemetry detection', () => {
       1,
     );
 
-    // CJK-aware estimation uses fixed non-message overhead + ceil(cjk * 1.15 + other / 3.8)
-    const cjkEstimate = estimateCjkAwareTokens(['中文摘要十个字测试完成', 'English summary text']);
-    assert.equal(cjkEstimate, Math.ceil(11 * 1.15 + 20 / 3.8));
+    // Host ByteApproximationTokenCounter formula: sum of floor((utf8Bytes + 2) / 3) per non-empty text
+    const byteApprox = estimateByteApproxTokens(['中文摘要十个字测试完成', 'English summary text']);
+    assert.equal(byteApprox, 18);
+    assert.equal(estimateByteApproxTokens(['']), 0);
     const withBreakdown = computeCompactedUsed(
       [],
       { idx: 12, compactionCount: 1, msgTokensEstimate: 3_000, hasPostPlanner: false },
@@ -206,5 +189,87 @@ void describe('post-compact telemetry detection', () => {
       { ...tel, genCount: 2, ctxUsed: null, ctxMax: 256_000, compacted: false },
     );
     assert.ok(lockedCap.includes('(128k/256k)'), lockedCap);
+  });
+
+  void it('estimates decoded CortexStepCheckpoint summary and captured texts with host byte approximation', () => {
+    const convId = 'compact-proto-text-1';
+    const dbPath = path.join(cliHome, 'conversations', `${convId}.db`);
+    const enc = new TextEncoder();
+    const summaryText = '中文摘要十个字测试完成'; // 33 UTF-8 bytes -> 11 tokens
+    const capturedReq = 'English summary text'; // 20 UTF-8 bytes -> 7 tokens
+    const capturedParent = 'Parent context note'; // 19 UTF-8 bytes -> 7 tokens
+    const checkpointPayload = new Uint8Array(
+      encodeFieldBytes(30, [
+        ...encodeFieldBytes(5, [...enc.encode(summaryText)]),
+        ...encodeFieldBytes(30, encodeFieldBytes(1, [...enc.encode(capturedReq)])),
+        ...encodeFieldBytes(31, encodeFieldBytes(1, [...enc.encode(capturedParent)])),
+      ]),
+    );
+
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)');
+      db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)');
+      db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+        0,
+        buildBlobWithStepIdx({
+          inTok: 10_000,
+          outTok: 500,
+          crTok: 200_000,
+          ctxUsed: 200_000,
+          ctxMax: 512_000,
+          stepIdx: 10,
+        }),
+      );
+      db.prepare('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)').run(
+        11,
+        23,
+        3,
+        checkpointPayload,
+      );
+    } finally {
+      db.close();
+    }
+
+    const tel = loadSessionTelemetry(cliHome, {
+      conversation_id: convId,
+      context_window: { used_percentage: 40, context_window_size: 1_048_576 },
+    });
+    assert.equal(tel.compacted, true);
+    // fixedOverhead = (10_000 + 200_000) - 200_000 = 10_000; msgTokensEstimate = 11 + 7 + 7 = 25
+    assert.equal(tel.ctxUsed, 10_025);
+  });
+
+  void it('records higher providerInputTokens as compaction preUsed', () => {
+    const convId = 'compact-provin-preused-1';
+    const dbPath = path.join(cliHome, 'conversations', `${convId}.db`);
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)');
+      db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)');
+      db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+        0,
+        buildBlobWithStepIdx({
+          inTok: 12_580,
+          outTok: 500,
+          crTok: 500_000,
+          ctxUsed: 337_348,
+          ctxMax: 512_000,
+          stepIdx: 10,
+        }),
+      );
+      db.prepare('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)').run(
+        11,
+        23,
+        3,
+        Buffer.alloc(3_000, 0x61),
+      );
+    } finally {
+      db.close();
+    }
+
+    const tel = loadSessionTelemetry(cliHome, { conversation_id: convId });
+    assert.equal(tel.compacted, true);
+    assert.equal(tel.compaction?.preUsed, 512_580);
   });
 });

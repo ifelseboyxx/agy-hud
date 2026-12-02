@@ -7,25 +7,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import type { SnapshotAgent } from '../../snapshot-types.ts';
 import { attachSubagentTelemetryRollups, MAX_COLD_CHILD_DB_READS_PER_SNAPSHOT } from '../subagent-rollup.ts';
-
-function encodeVarint(value: number): number[] {
-  const bytes: number[] = [];
-  let v = BigInt(value);
-  while (v >= 0x80n) {
-    bytes.push(Number((v & 0x7fn) | 0x80n));
-    v >>= 7n;
-  }
-  bytes.push(Number(v));
-  return bytes;
-}
-
-function encodeFieldBytes(fieldNum: number, payload: number[]): number[] {
-  return [...encodeVarint((fieldNum << 3) | 2), ...encodeVarint(payload.length), ...payload];
-}
-
-function encodeFieldVarint(fieldNum: number, value: number): number[] {
-  return [...encodeVarint((fieldNum << 3) | 0), ...encodeVarint(value)];
-}
+import { encodeFieldBytes, encodeFieldVarint } from './proto-wire-test-helpers.ts';
 
 function buildChildGenBlob(opts: {
   inTok: number;
@@ -459,5 +441,54 @@ void describe('CLI subagent telemetry rollup with cycle guard, settled cache fas
       maxColdDbReads: 1,
     });
     assert.equal(existsSync(linkCachePath), false);
+  });
+
+  void it('uses higher providerInputTokens as subagent ctxUsed when server input exceeds local estimate', () => {
+    const parentId = 'provin-parent-9009';
+    const childId = 'provin-child-9010';
+    const convDir = path.join(cliHome, 'conversations');
+    mkdirSync(convDir, { recursive: true });
+    const db = new DatabaseSync(path.join(convDir, `${childId}.db`));
+    try {
+      db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)');
+      db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+        0,
+        buildChildGenBlob({
+          inTok: 12_580,
+          outTok: 300,
+          crTok: 500_000,
+          thinkTok: 180,
+          ctxUsed: 337_348,
+          ctxMax: 512_000,
+          modelDisplay: 'Gemini 4 Neon',
+        }),
+      );
+    } finally {
+      db.close();
+    }
+
+    const swarmDir = path.join(cliHome, 'brain', parentId, '.system_generated', 'swarm');
+    mkdirSync(swarmDir, { recursive: true });
+    writeFileSync(
+      path.join(swarmDir, 'members.json'),
+      JSON.stringify({
+        members: {
+          coordinator: { role: 'coordinator', conversation_id: parentId },
+          Researcher: { role: 'worker', conversation_id: childId, killed: false },
+        },
+      }),
+      'utf8',
+    );
+
+    const res = attachSubagentTelemetryRollups({
+      parentConvId: parentId,
+      dataRoot: cliHome,
+      cacheCliHome: cliHome,
+      agents: [
+        { name: 'Researcher', type: 'worker', model: 'inherit', state: 'working', ts: 2000, ageLabel: '1s ago' },
+      ],
+    });
+    assert.equal(res.agents[0]?.telemetry?.ctxUsed, 512_580);
+    assert.equal(res.agents[0]?.telemetry?.ctxMax, 512_000);
   });
 });

@@ -36,6 +36,7 @@ export interface TelemetryEvaluationInput {
   readonly cliSettings?: CliSettings;
   readonly stepTiming?: { readonly modelSec: number; readonly toolSec: number } | null;
   readonly tailStepPhase?: TailStepPhase | null;
+  readonly dbReadFailed?: boolean;
 }
 
 function hasStepMetrics(row: GenMetadataRow): boolean {
@@ -279,11 +280,13 @@ export function evaluateSessionTelemetry(input: TelemetryEvaluationInput): Sessi
 
   const last = valid[valid.length - 1];
   if (!last) {
+    const dbReadFailed = input.dbReadFailed === true;
     const winSize = ctxObj?.context_window_size;
-    const fallbackCtxMax = isFiniteNum(winSize) && winSize > 0 ? Math.trunc(winSize) : null;
+    const fallbackCtxMax = !dbReadFailed && isFiniteNum(winSize) && winSize > 0 ? Math.trunc(winSize) : null;
     const usedPct = ctxObj?.used_percentage;
-    const fallbackCtxUsed =
-      compacted && ckpt !== null
+    const fallbackCtxUsed = dbReadFailed
+      ? null
+      : compacted && ckpt !== null
         ? computeCompactedUsed(valid, ckpt, tail?.breakdown ?? null)
         : fallbackCtxMax !== null && isFiniteNum(usedPct)
           ? Math.round((Math.max(0, Math.min(100, usedPct)) / 100) * fallbackCtxMax)
@@ -295,6 +298,7 @@ export function evaluateSessionTelemetry(input: TelemetryEvaluationInput): Sessi
       cachePct: fallbackStdinCachePct(ctxObj),
       ctxUsed: fallbackCtxUsed,
       ctxMax: fallbackCtxMax,
+      ...(dbReadFailed ? { ctxBudgetDegraded: true } : {}),
       compacted,
       ...diagnostics,
       modelTimeSec: stepTiming && stepTiming.modelSec > 0 ? Math.round(stepTiming.modelSec * 10) / 10 : 0,

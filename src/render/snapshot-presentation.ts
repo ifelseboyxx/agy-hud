@@ -1,9 +1,14 @@
+import {
+  type ContextBreakdownFixedKey,
+  FIXED_CONTEXT_BREAKDOWN_SPECS,
+  resolveEffectiveContextUsed,
+} from '../core/context-breakdown.ts';
 import { isFiniteNum } from '../core/guards.ts';
 import type { SnapshotAgent, SubagentAggregateRollup, SubagentTelemetryRollup } from '../snapshot-types.ts';
 import type { AgentsKind, ContextBreakdownSummary, SessionTelemetry } from '../types.ts';
 import { fmtTokens } from './telemetry-format.ts';
 
-export type ContextCategoryKey = 'system' | 'rules' | 'skills' | 'tools' | 'mcp' | 'messages' | 'free';
+export type ContextCategoryKey = ContextBreakdownFixedKey | 'messages' | 'free';
 
 export interface ContextBreakdownRowModel {
   readonly key: ContextCategoryKey;
@@ -60,7 +65,7 @@ export function buildContextSectionModel(
   }
   const bd = telemetry.contextBreakdown ?? null;
   const budget = bd?.budget ?? telemetry.ctxMax ?? null;
-  const used = bd?.used ?? telemetry.ctxUsed ?? null;
+  const used = resolveEffectiveContextUsed(telemetry) ?? bd?.used ?? telemetry.ctxUsed ?? null;
   const tilde = telemetry.compacted === true ? '~' : '';
   const headingSuffix =
     isFiniteNum(used) && isFiniteNum(budget) && budget > 0
@@ -73,6 +78,16 @@ export function buildContextSectionModel(
   }
   if (isFiniteNum(telemetry.providerInputTokens) && telemetry.providerInputTokens > 0) {
     metaNotes.push(`Provider in: ${fmtTokens(telemetry.providerInputTokens)}`);
+    if (
+      telemetry.compacted !== true &&
+      bd !== null &&
+      isFiniteNum(telemetry.ctxUsed) &&
+      isFiniteNum(used) &&
+      used > telemetry.ctxUsed &&
+      fmtTokens(used) !== fmtTokens(telemetry.ctxUsed)
+    ) {
+      metaNotes.push(`Local est.: ${fmtTokens(telemetry.ctxUsed)}`);
+    }
   }
   if (telemetry.truncationReason) {
     metaNotes.push(`Truncation: ${telemetry.truncationReason}`);
@@ -87,16 +102,13 @@ export function buildContextSectionModel(
 
   const rows: ContextBreakdownRowModel[] = [];
   if (bd !== null && bd.budget > 0) {
-    const entries: Array<readonly [ContextCategoryKey, string, number, boolean, boolean]> = [
-      ['system', 'System', bd.system, false, false],
-      ['rules', 'Rules', bd.rules, true, false],
-      ['skills', 'Skills', bd.skills, true, false],
-      ['tools', 'Tools', bd.tools, true, false],
-      ['mcp', 'MCP', bd.mcp, true, false],
-      ['messages', 'Messages', bd.messages, false, bd.estimatedMessages],
-      ['free', 'Free', bd.free, false, false],
-    ];
-    for (const [key, label, tokens, optional, estimated] of entries) {
+    const pushRow = (
+      key: ContextCategoryKey,
+      label: string,
+      tokens: number,
+      optional: boolean,
+      estimated: boolean,
+    ): void => {
       rows.push({
         key,
         label,
@@ -106,7 +118,16 @@ export function buildContextSectionModel(
         optional,
         estimated,
       });
+    };
+    for (const spec of FIXED_CONTEXT_BREAKDOWN_SPECS) {
+      const tokens = bd[spec.key] ?? 0;
+      if (spec.omitWhenZero && tokens <= 0) continue;
+      pushRow(spec.key, spec.label, tokens, spec.optional, false);
     }
+    pushRow('messages', 'Messages', bd.messages, false, bd.estimatedMessages);
+    const freeTokens =
+      telemetry.compacted !== true && isFiniteNum(used) ? Math.min(bd.free, Math.max(0, bd.budget - used)) : bd.free;
+    pushRow('free', 'Free', freeTokens, false, false);
   }
 
   const roles: ContextRoleRowModel[] = [];

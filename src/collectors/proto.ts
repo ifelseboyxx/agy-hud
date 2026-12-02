@@ -2,7 +2,7 @@
  * Raw protobuf wire decoder for SQLite `gen_metadata.data` blobs (docs/host-contracts.md §1):
  * - Wire-skips heavy prompt/tool schema blobs (`1.1`, `1.2`, `1.8`, `1.10`, `1.16`) up to 16 MiB (`MAX_PROTO_BLOB_BYTES`).
  * - Decodes ChatModel usage (`in`/`out`/`cw`/`cr`/`think`/`resp`), ContextWindowMetadata (`ctxUsed`, `ctxMax`, `truncation_reason`,
- *   6-category `TokenBreakdown` on `max_idx`), Duration (`ttft`/`stream`), `retries`/`retry_infos`, model identity, `step_indices`,
+ *   `TokenBreakdown` `TokenType 1..10` on `max_idx`), Duration (`ttft`/`stream`), `retries`/`retry_infos`, model identity, `step_indices`,
  *   Orchestrator `3.1`/`3.60.1`, and outer `error`.
  */
 import { resolveGenModelDisplayName } from '../core/model-names.ts';

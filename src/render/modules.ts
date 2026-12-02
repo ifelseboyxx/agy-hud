@@ -34,7 +34,13 @@ import { type ColorLevel, detectColorLevel, formatModelSegment, isActiveShimmerS
 import { formatGitSegment } from './git-render.ts';
 import { type ActivityLineFormatOptions, resolveLineBudget } from './pack-line.ts';
 import { appendQuotaUsageItems, formatCompactPrimaryQuotaTail } from './quota.ts';
-import { buildPerfSegments, fitPerfCapsule, fmtDuration, formatContextCapacity } from './telemetry-format.ts';
+import {
+  buildPerfSegments,
+  fitPerfCapsule,
+  fmtDuration,
+  formatContextCapacity,
+  resolveContextDisplay,
+} from './telemetry-format.ts';
 
 const CTX_CAPACITY_MIN_WIDTH = 95;
 const ACTIVITY_LINE_SET: ReadonlySet<HudLineId> = new Set(['activity', 'tools', 'skills', 'mcps', 'agents']);
@@ -78,23 +84,7 @@ export function hasAnyActivityLine(lines: readonly HudLineId[]): boolean {
 }
 
 function resolveContextPct(data: StatusLineData, telemetry: SessionTelemetry | null): number | null {
-  if (
-    telemetry !== null &&
-    telemetry.genCount > 0 &&
-    isFiniteNum(telemetry.ctxUsed) &&
-    isFiniteNum(telemetry.ctxMax) &&
-    telemetry.ctxMax > 0
-  ) {
-    return Math.min(100, Math.max(0, (telemetry.ctxUsed / telemetry.ctxMax) * 100));
-  }
-  const ctxObj = data.context_window;
-  const winSize = ctxObj?.context_window_size;
-  const maxTok = isFiniteNum(winSize) && winSize > 0 ? winSize : (telemetry?.ctxMax ?? null);
-  let ctxPct = ctxObj?.used_percentage;
-  if (telemetry?.compacted === true && isFiniteNum(telemetry.ctxUsed) && isFiniteNum(maxTok) && maxTok > 0) {
-    ctxPct = Math.min(100, Math.max(0, (telemetry.ctxUsed / maxTok) * 100));
-  }
-  return isFiniteNum(ctxPct) ? Math.min(100, Math.max(0, ctxPct)) : null;
+  return resolveContextDisplay(data.context_window, telemetry)?.pct ?? null;
 }
 
 function formatCompactContextTail(data: StatusLineData, telemetry: SessionTelemetry | null): string {

@@ -17,8 +17,12 @@ export interface ContextBreakdownSummary {
   system: number;
   rules: number;
   skills: number;
+  subagents?: number;
   tools: number;
   mcp: number;
+  workflows?: number;
+  plugins?: number;
+  flows?: number;
   messages: number;
   free: number;
   budget: number;
@@ -56,6 +60,7 @@ export interface SessionTelemetry {
   cachePct: number | null;
   ctxUsed: number | null;
   ctxMax: number | null;
+  ctxBudgetDegraded?: boolean;
   compacted?: boolean;
   avgTps?: number | null;
   peakTps?: number | null;

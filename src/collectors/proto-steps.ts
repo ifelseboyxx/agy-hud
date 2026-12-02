@@ -39,9 +39,65 @@ function parseChildTokenGroup(buf: Uint8Array): readonly [string, number] {
   return [name, tokens];
 }
 
+const TOKEN_TYPE_SYSTEM_PROMPT = 1;
+const TOKEN_TYPE_TOOLS = 2;
+const TOKEN_TYPE_RULES = 3;
+const TOKEN_TYPE_MCP_TOOLS = 4;
+const TOKEN_TYPE_SKILLS = 5;
+const TOKEN_TYPE_SUBAGENTS = 6;
+const TOKEN_TYPE_CHAT_MESSAGES = 7;
+const TOKEN_TYPE_WORKFLOWS = 8;
+const TOKEN_TYPE_PLUGINS = 9;
+const TOKEN_TYPE_FLOWS = 10;
+
+type DirectBreakdownKey = Exclude<keyof ContextBreakdownCounts, 'tools'>;
+
+const TOKEN_TYPE_TO_KEY: Readonly<Record<number, DirectBreakdownKey>> = {
+  [TOKEN_TYPE_SYSTEM_PROMPT]: 'system',
+  [TOKEN_TYPE_RULES]: 'rules',
+  [TOKEN_TYPE_MCP_TOOLS]: 'mcp',
+  [TOKEN_TYPE_SKILLS]: 'skills',
+  [TOKEN_TYPE_SUBAGENTS]: 'subagents',
+  [TOKEN_TYPE_CHAT_MESSAGES]: 'messages',
+  [TOKEN_TYPE_WORKFLOWS]: 'workflows',
+  [TOKEN_TYPE_PLUGINS]: 'plugins',
+  [TOKEN_TYPE_FLOWS]: 'flows',
+};
+
+const TOKEN_NAME_TO_KEY: Readonly<Record<string, DirectBreakdownKey>> = {
+  Rules: 'rules',
+  Skills: 'skills',
+  Subagents: 'subagents',
+  'Mcp Tools': 'mcp',
+  'Chat Messages': 'messages',
+  Workflows: 'workflows',
+  'Legacy workflows': 'workflows',
+  Plugins: 'plugins',
+  Flows: 'flows',
+};
+
+function addTokenGroupCount(
+  counts: ContextBreakdownCounts,
+  tokenType: number,
+  name: string,
+  numTokens: number,
+  mcpChildTokens: number,
+): void {
+  if (tokenType === TOKEN_TYPE_TOOLS || (tokenType === 0 && name === 'Tools')) {
+    const mcpPart = Math.min(numTokens, mcpChildTokens);
+    counts.mcp += mcpPart;
+    counts.tools += Math.max(0, numTokens - mcpPart);
+    return;
+  }
+  const targetKey =
+    tokenType === 0 ? (TOKEN_NAME_TO_KEY[name] ?? 'system') : (TOKEN_TYPE_TO_KEY[tokenType] ?? 'system');
+  counts[targetKey] = (counts[targetKey] ?? 0) + numTokens;
+}
+
 function accumulateTopLevelTokenGroup(buf: Uint8Array, counts: ContextBreakdownCounts): boolean {
   let pos = 0;
   let name = '';
+  let tokenType = 0;
   let numTokens = 0;
   let mcpChildTokens = 0;
   let hasGroup = false;
@@ -56,6 +112,14 @@ function accumulateTopLevelTokenGroup(buf: Uint8Array, counts: ContextBreakdownC
       name = UTF8_DECODER.decode(slice[0]);
       hasGroup = true;
       pos = slice[1];
+      continue;
+    }
+    if (wtype === 0 && fnum === 2) {
+      const valRes = readSafeVarint(buf, pos);
+      if (valRes === null) break;
+      tokenType = valRes[0];
+      hasGroup = true;
+      pos = valRes[1];
       continue;
     }
     if (wtype === 0 && fnum === 4) {
@@ -78,22 +142,23 @@ function accumulateTopLevelTokenGroup(buf: Uint8Array, counts: ContextBreakdownC
     if (pos < 0) break;
   }
   if (!hasGroup) return false;
-  if (name === 'Rules') counts.rules += numTokens;
-  else if (name === 'Skills') counts.skills += numTokens;
-  else if (name === 'Mcp Tools') counts.mcp += numTokens;
-  else if (name === 'Chat Messages') counts.messages += numTokens;
-  else if (name === 'Tools') {
-    const mcpPart = Math.min(numTokens, mcpChildTokens);
-    counts.mcp += mcpPart;
-    counts.tools += Math.max(0, numTokens - mcpPart);
-  } else {
-    counts.system += numTokens;
-  }
+  addTokenGroupCount(counts, tokenType, name, numTokens, mcpChildTokens);
   return true;
 }
 
 export function parseTokenBreakdownProto(buf: Uint8Array): ContextBreakdownCounts | null {
-  const counts: ContextBreakdownCounts = { system: 0, rules: 0, skills: 0, tools: 0, mcp: 0, messages: 0 };
+  const counts: ContextBreakdownCounts = {
+    system: 0,
+    rules: 0,
+    skills: 0,
+    subagents: 0,
+    tools: 0,
+    mcp: 0,
+    workflows: 0,
+    plugins: 0,
+    flows: 0,
+    messages: 0,
+  };
   let pos = 0;
   let groupCount = 0;
   while (pos < buf.length) {

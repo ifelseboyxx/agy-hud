@@ -45,7 +45,7 @@ Antigravity 在执行任务时，你往往想一眼看清当前模型与思考�
 
 - **模式行（`mode`）** — 当前权限或代理模式（`bypass permissions`、`accept edits`、`plan`、`auto`、`default`）、可选 Vim 标记（`[NORMAL]` / `[INSERT]`）及切换提示
 - **身份与性能（`identity`）** — 模型与按模型上限自适应的思考强度显示（`◔ low` / `◑ medium` / `◕ high` / `● 最高思考` / `✦ max`，凡达到当前模型最高思考档位——如 Hydrogen/Neon 的 `xhigh`、Carbon/Argon/Claude/Flash 的 `high`——均自动呈现满格标识与克制的铂金冰光单束扫光动效，并支持 `Orchestrator (Planner/Executor)` 双角色独立判定）、工作区与带缓存的增强 Git 状态（`=+!->?$ ↑N↓N` 与 `+N -M` 变更行数，宽度 `< 100` 自动降级为 `git:(branch*)`）、耗时、`Swarm` / `Agents` 计数、运行时徽章（`@agent`、`Battle`、`Bg Tasks`、`! Approval`、`! Auth`、`Review`、`Retry`、`! Error`、`Queued`）、纯离线美元/人民币会话费用（当宿主通过 `statusLine` stdin 上报有效 `cost` 总额时显示，估算价带 `~` 前缀；未上报时自动隐藏，例如配额订阅或未上报定价的模型）与宽度自适应 **Perf Capsule**（`token/s`、`TTFT`、带异常预警的 `Cache%`）
-- **上下文与配额（`usage`）** — 随占用变色的有效上下文预算进度条（支持中英混合感知的压缩估算 `~used/max`），以及直观的 `Gemini` / `Claude/GPT` 剩余配额（显式 `left`、整数百分比含 `<1%`/`99%`/`100%` 边界精度、紧凑 `4d6h` 重置倒计时及按需显示的配额消耗预测 `~0% <eta>` / `!`）
+- **上下文与配额（`usage`）** — 随占用变色的有效上下文预算进度条（结合服务端实测输入预警提前压缩，并按宿主同口径估算压缩后占用 `~used/max`），以及直观的 `Gemini` / `Claude/GPT` 剩余配额（显式 `left`、整数百分比含 `<1%`/`99%`/`100%` 边界精度、紧凑 `4d6h` 重置倒计时及按需显示的配额消耗预测 `~0% <eta>` / `!`）
 - **活动行（`tools`、`skills`、`mcps`、`agents`、`todos`）与摘要行（`activity`）** — 运行中与已完成工具、已加载 Skills 与 MCP 服务、`/swarm` 与子代理芯片（`◐` 工作中、`◌` 等待中）及待办进度；超宽时折叠为支持 OSC 8 点击直达的 `+N more`（或 `· snapshot`）
 
 ### 展示预设
@@ -278,7 +278,7 @@ agy plugin uninstall agy-hud
 
 - **纯本地边界，零网络请求** — 仅读取 `statusLine` stdin JSON、本地 CLI 会话文件、本地 Git 状态（`--no-optional-locks`）及（迁移命令中的）`~/.gemini/config`；美元/人民币换算 100% 离线
 - **零运行时依赖** — 构建为 5 个固定无哈希独立 ESM/类型文件（`dist/hud.mjs`、`dist/cli.mjs`、`dist/index.mjs`、`dist/index.d.mts`、`dist/types.d.mts`），仅使用 Node.js 内置模块与纯 TypeScript Protobuf 解码器
-- **只读数据库访问与路径隔离** — CLI SQLite 与 WAL 文件严格只读（`?immutable=1` 或临时 `os.tmpdir()` 隔离副本，50 ms 超时，对数据库目录零写入）；所有缓存收口于 `<cliHome>/cache`（`0o600`），会话、记录与 Skill 路径均经可信根目录校验
+- **只读数据库访问与路径隔离** — CLI SQLite 与 WAL 文件严格只读（统一拷贝至私有 `os.tmpdir()` 临时隔离副本后只读 / `?immutable=1` 打开，并受拷贝体积与超时上界约束，50 ms SQLite 超时，对数据库目录零写入）；所有缓存收口于 `<cliHome>/cache`（`0o600`），会话、记录与 Skill 路径均经可信根目录校验
 - **归属校验与原子回滚** — `settings.json` 由单一带锁模块（`src/cli/installer/settings.ts`）写入；命令启动器携带 `agy-hud-shim:v1` 归属头并在 `wire`/`install` 时执行 5 秒 `--help` 冒烟门禁，绝不改写 shell rc 或 Windows 注册表；损坏的 JSON 报错并原样保留，失败事务按字节校验原子回滚
 
 ## 开发与验证

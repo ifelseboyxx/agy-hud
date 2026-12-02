@@ -19,7 +19,7 @@ The active runtime token ceiling for a session turn at which the host triggers a
 _Avoid_: Nominal context window, max model limit, raw window size
 
 **Context Breakdown**:
-The categorical attribution of a session's **Context Budget** across system instructions, rules, skills, built-in tools, MCP definitions, conversation messages, and remaining free capacity in an **Activity Snapshot**.
+The categorical attribution of a session's **Context Budget** across system instructions, rules, skills, subagents, built-in tools, MCP definitions, workflows, plugins, flows, conversation messages, and remaining free capacity in an **Activity Snapshot**.
 _Avoid_: Prompt dump, token pie, context buckets
 
 **Cache Anomaly**:

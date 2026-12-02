@@ -1,20 +1,25 @@
 import { readFileSync, rmSync } from 'node:fs';
-import path from 'node:path';
 
-import { subagentsCacheFileName, telemetryCacheFileName } from '../core/cache-registry.ts';
+import {
+  LEGACY_TELEMETRY_CACHE_VERSION,
+  subagentsCacheFileName,
+  TELEMETRY_CACHE_VERSION,
+  telemetryCacheFileName,
+} from '../core/cache-registry.ts';
+import { resolveEffectiveContextUsed } from '../core/context-breakdown.ts';
 import { lstatIfPresentSync, readRegularJsonObjectSync, writeBoundedPrivateJsonCache } from '../core/fs-utils.ts';
 import { isFiniteNum, isPlainObject, nonEmptyStr } from '../core/guards.ts';
 import { resolveCliSubdirFile, sanitizeSessionId } from '../core/safe-path.ts';
 import { sanitizeTerminalLabel } from '../core/terminal-text.ts';
 import type { SnapshotAgent, SubagentAggregateRollup, SubagentTelemetryRollup } from '../snapshot-types.ts';
 import type { SessionTelemetry } from '../types.ts';
-import { withReadonlyDb } from './sqlite-readonly.ts';
+import { loadSummaryDbChildLinks } from './session-summary-db.ts';
 import { loadSessionTelemetryFromRoot } from './telemetry.ts';
 
 export const MAX_COLD_CHILD_DB_READS_PER_SNAPSHOT: number = 8;
-const MAX_SUBAGENT_DEPTH = 4;
 const MAX_SUMMARY_CHILD_NODES = 128;
-const SUMMARY_FRONTIER_BATCH_SIZE = 64;
+const MAX_CHILD_DB_COPY_BYTES = 64 * 1024 * 1024;
+const SUBAGENT_ROLLUP_DEADLINE_MS = 500;
 const MAX_SWARM_ROSTER_BYTES = 1024 * 1024;
 const MAX_TRANSCRIPT_SCAN_BYTES = 4 * 1024 * 1024;
 const SUBAGENT_LINKS_CACHE_VERSION = 1;
@@ -135,7 +140,12 @@ function isSubagentTelemetrySettledInCache(cacheCliHome: string, childConvId: st
   const telCachePath = resolveCliSubdirFile(cacheCliHome, 'cache', telemetryCacheFileName(safeChild));
   if (telCachePath === null) return false;
   const parsed = readRegularJsonObjectSync(telCachePath, 16 * 1024 * 1024, { requirePrivateMode: true });
-  return parsed !== null && parsed.v === 3 && parsed.settled === true;
+  // Back-compat (v0.1.2): recognize v3 settled subagent caches on cacheOnly hot path until v0.2.0.
+  return (
+    parsed !== null &&
+    (parsed.v === TELEMETRY_CACHE_VERSION || parsed.v === LEGACY_TELEMETRY_CACHE_VERSION) &&
+    parsed.settled === true
+  );
 }
 
 function readCachedSubagentLinks(cacheCliHome: string, parentConvId: string): ChildLinkCandidate[] {
@@ -198,70 +208,13 @@ function syncCachedSubagentLinks(
   );
 }
 
-function readSummaryDbChildLinks(dataRoot: string, parentConvId: string): ChildLinkCandidate[] {
-  const safeParent = sanitizeSessionId(parentConvId);
-  if (safeParent === null) return [];
-  const dbPath = path.join(dataRoot, 'conversation_summaries.db');
-  const st = lstatIfPresentSync(dbPath);
-  if (st === null || st.isSymbolicLink() || !st.isFile()) return [];
-
-  const loaded = withReadonlyDb<ChildLinkCandidate[]>(dbPath, (db) => {
-    const visited = new Set<string>([safeParent]);
-    let frontier = [safeParent];
-    const results: ChildLinkCandidate[] = [];
-
-    for (
-      let depth = 1;
-      depth <= MAX_SUBAGENT_DEPTH && frontier.length > 0 && results.length < MAX_SUMMARY_CHILD_NODES;
-      depth += 1
-    ) {
-      const nextFrontier: string[] = [];
-      for (
-        let offset = 0;
-        offset < frontier.length && results.length < MAX_SUMMARY_CHILD_NODES;
-        offset += SUMMARY_FRONTIER_BATCH_SIZE
-      ) {
-        const remaining = MAX_SUMMARY_CHILD_NODES - results.length;
-        const batch = frontier.slice(offset, offset + SUMMARY_FRONTIER_BATCH_SIZE);
-        const placeholders = batch.map(() => '?').join(',');
-        try {
-          const stmt = db.prepare(
-            `SELECT conversation_id, parent_conversation_id, agent_name, killed
-             FROM conversation_summaries
-             WHERE parent_conversation_id IN (${placeholders}) AND nesting_depth >= 1
-             LIMIT ?`,
-          );
-          for (const row of stmt.iterate(...batch, remaining)) {
-            if (results.length >= MAX_SUMMARY_CHILD_NODES) break;
-            if (!isPlainObject(row) || typeof row.conversation_id !== 'string') continue;
-            const cid = sanitizeSessionId(row.conversation_id);
-            const pid =
-              typeof row.parent_conversation_id === 'string' ? sanitizeSessionId(row.parent_conversation_id) : null;
-            if (cid === null || pid === null || cid === pid || visited.has(cid) || !visited.has(pid)) continue;
-            visited.add(cid);
-            nextFrontier.push(cid);
-            const agentName =
-              typeof row.agent_name === 'string' ? sanitizeTerminalLabel(row.agent_name).toLowerCase() : '';
-            results.push({ convId: cid, nameKey: agentName, killed: row.killed === 1, authoritative: true });
-          }
-        } catch {
-          return results;
-        }
-      }
-      frontier = nextFrontier;
-    }
-    return results;
-  });
-  return loaded ?? [];
-}
-
 function toSubagentRollup(tel: SessionTelemetry): SubagentTelemetryRollup | null {
   if (tel.genCount <= 0 && (tel.retryCount ?? 0) === 0 && (tel.errorCount ?? 0) === 0) return null;
   const totalIn = tel.totalInputTokens ?? 0;
   const cacheRead = tel.totalCacheReadTokens ?? 0;
   return {
     genCount: tel.genCount,
-    ctxUsed: tel.ctxUsed,
+    ctxUsed: resolveEffectiveContextUsed(tel),
     ctxMax: tel.ctxMax,
     totalInputTokens: totalIn,
     cacheReadTokens: cacheRead,
@@ -314,7 +267,7 @@ export function attachSubagentTelemetryRollups(options: SubagentRollupOptions): 
   };
   mergeLinks(readSwarmChildLinks(dataRoot, parentConvId));
   if (maxColdReads > 0) {
-    const summaryLinks = readSummaryDbChildLinks(dataRoot, parentConvId);
+    const summaryLinks = loadSummaryDbChildLinks(dataRoot, parentConvId);
     const transcriptLinks = readTranscriptChildLinks(dataRoot, parentConvId);
     mergeLinks(summaryLinks);
     mergeLinks(transcriptLinks);
@@ -404,6 +357,7 @@ export function attachSubagentTelemetryRollups(options: SubagentRollupOptions): 
   let errorCount = 0;
 
   const cacheOnly = maxColdReads <= 0;
+  const rollupDeadlineMs = Date.now() + SUBAGENT_ROLLUP_DEADLINE_MS;
   for (const link of agentLinks) {
     const agent = cloned[link.index];
     if (!agent) continue;
@@ -411,10 +365,12 @@ export function attachSubagentTelemetryRollups(options: SubagentRollupOptions): 
     const tel = loadSessionTelemetryFromRoot(dataRoot, cacheCliHome, link.convId, {}, undefined, {
       settledHint: isTerminal,
       cacheOnly,
+      deadlineMs: rollupDeadlineMs,
+      maxCopyBytes: MAX_CHILD_DB_COPY_BYTES,
       tryConsumeDbOpen: cacheOnly
         ? undefined
         : () => {
-            if (coldOpens >= maxColdReads) return false;
+            if (coldOpens >= maxColdReads || Date.now() >= rollupDeadlineMs) return false;
             coldOpens += 1;
             return true;
           },

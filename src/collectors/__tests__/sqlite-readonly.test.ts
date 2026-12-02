@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,27 +19,9 @@ import { pathToFileURL } from 'node:url';
 
 import { discoverSessions } from '../session-discovery.ts';
 import { loadActivitySnapshot } from '../snapshot-loader.ts';
-import { withReadonlyDb } from '../sqlite-readonly.ts';
+import { readSqliteVersionTag, withReadonlyDb } from '../sqlite-readonly.ts';
 import { loadSessionTelemetryFromRoot } from '../telemetry.ts';
-
-function encodeVarint(value: number): number[] {
-  const bytes: number[] = [];
-  let v = BigInt(value);
-  while (v >= 0x80n) {
-    bytes.push(Number((v & 0x7fn) | 0x80n));
-    v >>= 7n;
-  }
-  bytes.push(Number(v));
-  return bytes;
-}
-
-function encodeFieldBytes(fieldNum: number, payload: number[]): number[] {
-  return [...encodeVarint((fieldNum << 3) | 2), ...encodeVarint(payload.length), ...payload];
-}
-
-function encodeFieldVarint(fieldNum: number, value: number): number[] {
-  return [...encodeVarint((fieldNum << 3) | 0), ...encodeVarint(value)];
-}
+import { encodeFieldBytes, encodeFieldVarint } from './proto-wire-test-helpers.ts';
 
 function buildGenBlob(ctxUsed: number, ctxMax: number): Uint8Array {
   const usage = [...encodeFieldVarint(2, 500), ...encodeFieldVarint(3, 150), ...encodeFieldVarint(5, 1000)];
@@ -314,5 +306,188 @@ void describe('strict read-only SQLite WAL isolation on CLI roots', () => {
       else process.env.TMPDIR = prevTmpDir;
       writer.close();
     }
+  });
+
+  void it('blocks no-WAL DB open when dbPath is swapped to a symlink after initial safety check', () => {
+    if (process.platform === 'win32') return;
+    const targetPath = path.join(roCliHome, 'toctou-target.db');
+    const movedPath = path.join(tmpRoot, 'moved-original.db');
+    const outsidePath = path.join(tmpRoot, 'outside-secret.db');
+
+    const legitDb = new DatabaseSync(targetPath);
+    try {
+      legitDb.exec("CREATE TABLE items (label TEXT); INSERT INTO items VALUES ('legit');");
+    } finally {
+      legitDb.close();
+    }
+    const secretDb = new DatabaseSync(outsidePath);
+    try {
+      secretDb.exec("CREATE TABLE items (label TEXT); INSERT INTO items VALUES ('outside-secret');");
+    } finally {
+      secretDb.close();
+    }
+
+    const baseline = withReadonlyDb(
+      targetPath,
+      (db) => db.prepare('SELECT label FROM items').all() as { label: string }[],
+    );
+    assert.deepEqual(
+      baseline?.map((r) => r.label),
+      ['legit'],
+      'baseline regular DB must read successfully before symlink TOCTOU injection',
+    );
+
+    const outsideBefore = readFileSync(outsidePath);
+    let swapped = false;
+    const result = withReadonlyDb(
+      targetPath,
+      (db) => db.prepare('SELECT label FROM items').all() as { label: string }[],
+      {
+        onBeforeImmutableCopy: () => {
+          if (!swapped) {
+            swapped = true;
+            renameSync(targetPath, movedPath);
+            symlinkSync(outsidePath, targetPath);
+          }
+        },
+      },
+    );
+    assert.equal(swapped, true);
+    assert.equal(result, null, 'symlink swapped after initial check must not be opened or read');
+    assert.deepEqual(readFileSync(outsidePath), outsideBefore, 'outside target DB must remain untouched');
+  });
+
+  void it('blocks active-WAL snapshot read when -wal sidecar is swapped to a symlink before copy', () => {
+    if (process.platform === 'win32') return;
+    const dbPath = path.join(roCliHome, 'toctou-wal.db');
+    const movedWalPath = path.join(tmpRoot, 'moved-original.db-wal');
+    const outsideWalPath = path.join(tmpRoot, 'outside.wal');
+    const writer = new DatabaseSync(dbPath);
+    try {
+      writer.exec('PRAGMA journal_mode = WAL; CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT);');
+      writer.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      writer.prepare('INSERT INTO items (id, label) VALUES (?, ?)').run(1, 'wal-legit');
+
+      const baseline = withReadonlyDb(
+        dbPath,
+        (db) => db.prepare('SELECT label FROM items').all() as { label: string }[],
+      );
+      assert.deepEqual(
+        baseline?.map((r) => r.label),
+        ['wal-legit'],
+        'baseline WAL DB must read successfully before sidecar symlink swap',
+      );
+
+      writeFileSync(outsideWalPath, readFileSync(`${dbPath}-wal`));
+      const outsideBefore = readFileSync(outsideWalPath);
+      let swapped = false;
+      const result = withReadonlyDb(
+        dbPath,
+        (db) => db.prepare('SELECT label FROM items').all() as { label: string }[],
+        {
+          maxAttempts: 1,
+          onAfterMainCopy: () => {
+            if (!swapped) {
+              swapped = true;
+              renameSync(`${dbPath}-wal`, movedWalPath);
+              symlinkSync(outsideWalPath, `${dbPath}-wal`);
+            }
+          },
+        },
+      );
+      assert.equal(swapped, true);
+      assert.equal(result, null, 'swapped -wal symlink must block WAL snapshot read');
+      assert.deepEqual(readFileSync(outsideWalPath), outsideBefore);
+    } finally {
+      writer.close();
+    }
+  });
+
+  void it('fails closed instead of reading stale main DB when an active -wal sidecar is unreadable', () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const dbPath = path.join(roCliHome, 'unreadable-wal.db');
+    const walPath = `${dbPath}-wal`;
+    const writer = new DatabaseSync(dbPath);
+    try {
+      writer.exec('PRAGMA journal_mode = WAL; CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT);');
+      writer.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      writer.prepare('INSERT INTO items (id, label) VALUES (?, ?)').run(1, 'wal-only-row');
+
+      const baseline = withReadonlyDb(
+        dbPath,
+        (db) => db.prepare('SELECT label FROM items').all() as { label: string }[],
+      );
+      assert.deepEqual(
+        baseline?.map((r) => r.label),
+        ['wal-only-row'],
+        'baseline WAL DB must read successfully before making -wal unreadable',
+      );
+      assert.ok(readSqliteVersionTag(dbPath).length > 0);
+
+      chmodSync(walPath, 0o000);
+      try {
+        assert.equal(
+          readSqliteVersionTag(dbPath),
+          '',
+          'unreadable active -wal must not produce a WAL-less version tag',
+        );
+        const duringUnreadable = withReadonlyDb(
+          dbPath,
+          (db) => db.prepare('SELECT label FROM items').all() as { label: string }[],
+          { maxAttempts: 1 },
+        );
+        assert.equal(duringUnreadable, null, 'unreadable active -wal must not fall through to stale main DB');
+      } finally {
+        chmodSync(walPath, 0o644);
+      }
+    } finally {
+      writer.close();
+    }
+  });
+
+  void it('enforces maxCopyBytes on WAL-less temp immutable snapshots', () => {
+    const dbPath = path.join(roCliHome, 'bounded-size.db');
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec("CREATE TABLE items (label TEXT); INSERT INTO items VALUES ('ok');");
+    } finally {
+      db.close();
+    }
+    const readLabels = (conn: { prepare: (sql: string) => { all: () => unknown[] } }): string[] =>
+      (conn.prepare('SELECT label FROM items').all() as { label: string }[]).map((r) => r.label);
+
+    assert.deepEqual(
+      withReadonlyDb(dbPath, readLabels),
+      ['ok'],
+      'baseline WAL-less DB must read successfully before applying maxCopyBytes',
+    );
+    assert.equal(
+      withReadonlyDb(dbPath, readLabels, { maxCopyBytes: 1 }),
+      null,
+      'WAL-less DB exceeding maxCopyBytes must fail closed',
+    );
+  });
+
+  void it('enforces deadlineMs on WAL-less temp immutable snapshots', () => {
+    const dbPath = path.join(roCliHome, 'bounded-deadline.db');
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec("CREATE TABLE items (label TEXT); INSERT INTO items VALUES ('ok');");
+    } finally {
+      db.close();
+    }
+    const readLabels = (conn: { prepare: (sql: string) => { all: () => unknown[] } }): string[] =>
+      (conn.prepare('SELECT label FROM items').all() as { label: string }[]).map((r) => r.label);
+
+    assert.deepEqual(
+      withReadonlyDb(dbPath, readLabels),
+      ['ok'],
+      'baseline WAL-less DB must read successfully before applying deadlineMs',
+    );
+    assert.equal(
+      withReadonlyDb(dbPath, readLabels, { deadlineMs: 1_000, nowMs: () => 1_000 }),
+      null,
+      'WAL-less DB past deadlineMs must fail closed',
+    );
   });
 });

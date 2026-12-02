@@ -1,10 +1,22 @@
 /* @host-contract
  * Zero-mutation SQLite reader for Antigravity CLI databases (docs/host-contracts.md §2):
- * - Opens with `?immutable=1` when no active `-wal` exists; otherwise copies `<db>` + `<db>-wal` into `os.tmpdir()`
- *   (`0o600`) with pre/post header+tail version verification so host directories never gain `-wal`/`-shm` mutations.
+ * - Opens source files strictly via O_NOFOLLOW + fstat(dev/ino) verification and copies into private `0o600` temp
+ *   snapshots under `os.tmpdir()` with pre/post header+tail version verification so host directories never gain
+ *   `-wal`/`-shm` mutations and symlinks swapped mid-flight cannot be followed by SQLite.
  */
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, copyFileSync, fstatSync, lstatSync, mkdtempSync, openSync, rmSync } from 'node:fs';
+import {
+  type BigIntStats,
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  mkdtempSync,
+  openSync,
+  readSync,
+  rmSync,
+  writeSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +27,9 @@ import { lstatIfPresentSync, readFdRange } from '../core/fs-utils.ts';
 
 const SQLITE_TIMEOUT_MS = 50;
 const WAL_COPY_MAX_ATTEMPTS = 4;
+const DEFAULT_MAX_COPY_BYTES = 128 * 1024 * 1024;
 const TEMP_FILE_MODE = 0o600;
+const COPY_CHUNK_BYTES = 256 * 1024;
 const SQLITE_HEADER_BYTES = 100;
 const WAL_HEADER_BYTES = 32;
 const WAL_TAIL_BYTES = 32;
@@ -23,12 +37,14 @@ const WAL_TAIL_BYTES = 32;
 export interface ReadonlyDbOptions {
   maxAttempts?: number;
   onAfterMainCopy?: (attempt: number) => void;
+  onBeforeImmutableCopy?: () => void;
   deadlineMs?: number;
   nowMs?: () => number;
   maxCopyBytes?: number;
 }
 
 interface FileVersionSnapshot {
+  dev: bigint;
   ino: bigint;
   size: bigint;
   mtimeNs: bigint;
@@ -64,12 +80,90 @@ function closeDbQuietly(db: DatabaseSync | null): void {
   }
 }
 
-function makeTempWritable(filePath: string): void {
-  if (process.platform === 'win32') return;
+function closeFdQuietly(fd: number | undefined): void {
+  if (fd === undefined) return;
   try {
-    chmodSync(filePath, TEMP_FILE_MODE);
+    closeSync(fd);
   } catch {
-    // Best-effort permission normalization on temp snapshot copy.
+    // Ignore close error on cleanup.
+  }
+}
+
+function openRegularFileNoFollowSync(filePath: string): { fd: number; stat: BigIntStats } | null {
+  let lst: BigIntStats;
+  try {
+    lst = lstatSync(filePath, { bigint: true });
+  } catch {
+    return null;
+  }
+  if (lst.isSymbolicLink() || !lst.isFile()) return null;
+
+  let flags = fsConstants.O_RDONLY;
+  if (process.platform !== 'win32') {
+    if (typeof fsConstants.O_NOFOLLOW === 'number') flags |= fsConstants.O_NOFOLLOW;
+    if (typeof fsConstants.O_NONBLOCK === 'number') flags |= fsConstants.O_NONBLOCK;
+  }
+  let fd: number;
+  try {
+    fd = openSync(filePath, flags);
+  } catch {
+    return null;
+  }
+  try {
+    const st = fstatSync(fd, { bigint: true });
+    if (!st.isFile() || st.dev !== lst.dev || st.ino !== lst.ino) {
+      closeFdQuietly(fd);
+      return null;
+    }
+    return { fd, stat: st };
+  } catch {
+    closeFdQuietly(fd);
+    return null;
+  }
+}
+
+function writeAllSync(fd: number, buf: Buffer, length: number): void {
+  let offset = 0;
+  while (offset < length) {
+    offset += writeSync(fd, buf, offset, length - offset);
+  }
+}
+
+function copyRegularFileNoFollowSync(
+  srcPath: string,
+  destPath: string,
+  expected: FileVersionSnapshot,
+  maxBytes?: bigint,
+): bigint | null {
+  const opened = openRegularFileNoFollowSync(srcPath);
+  if (opened === null) return null;
+  let dstFd: number | undefined;
+  try {
+    if (opened.stat.dev !== expected.dev || opened.stat.ino !== expected.ino) {
+      return null;
+    }
+    if (maxBytes !== undefined && opened.stat.size > maxBytes) {
+      return null;
+    }
+    const dstFlags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL;
+    dstFd = openSync(destPath, dstFlags, TEMP_FILE_MODE);
+    const chunk = Buffer.allocUnsafe(COPY_CHUNK_BYTES);
+    let total = 0n;
+    while (true) {
+      const bytesRead = readSync(opened.fd, chunk, 0, chunk.length, null);
+      if (bytesRead <= 0) break;
+      total += BigInt(bytesRead);
+      if (maxBytes !== undefined && total > maxBytes) {
+        return null;
+      }
+      writeAllSync(dstFd, chunk, bytesRead);
+    }
+    return total;
+  } catch {
+    return null;
+  } finally {
+    closeFdQuietly(dstFd);
+    closeFdQuietly(opened.fd);
   }
 }
 
@@ -78,32 +172,20 @@ function readExactHex(fd: number, offset: number, length: number): string {
 }
 
 function captureFileVersion(filePath: string, headBytes: number, tailBytes: number): FileVersionSnapshot | null {
-  let lst: ReturnType<typeof lstatSync>;
+  const opened = openRegularFileNoFollowSync(filePath);
+  if (opened === null) return null;
   try {
-    lst = lstatSync(filePath, { bigint: true });
-  } catch {
-    return null;
-  }
-  if (lst.isSymbolicLink() || !lst.isFile()) return null;
-
-  let fd: number;
-  try {
-    fd = openSync(filePath, 'r');
-  } catch {
-    return null;
-  }
-  try {
-    const st = fstatSync(fd, { bigint: true });
-    if (!st.isFile() || st.ino !== lst.ino) return null;
+    const st = opened.stat;
     const sizeNum = Number(st.size);
     const headLen = Math.min(sizeNum, headBytes);
-    const headHex = readExactHex(fd, 0, headLen);
+    const headHex = readExactHex(opened.fd, 0, headLen);
     let tailHex = '';
     if (tailBytes > 0 && sizeNum > 0) {
       const tailLen = Math.min(sizeNum, tailBytes);
-      tailHex = readExactHex(fd, Math.max(0, sizeNum - tailLen), tailLen);
+      tailHex = readExactHex(opened.fd, Math.max(0, sizeNum - tailLen), tailLen);
     }
     return {
+      dev: st.dev,
       ino: st.ino,
       size: st.size,
       mtimeNs: st.mtimeNs,
@@ -114,7 +196,7 @@ function captureFileVersion(filePath: string, headBytes: number, tailBytes: numb
   } catch {
     return null;
   } finally {
-    closeSync(fd);
+    closeFdQuietly(opened.fd);
   }
 }
 
@@ -128,6 +210,7 @@ function captureWalPairSnapshot(dbPath: string, walPath: string): WalPairSnapsho
 function isFileVersionEqual(a: FileVersionSnapshot | null, b: FileVersionSnapshot | null): boolean {
   if (a === null || b === null) return a === b;
   return (
+    a.dev === b.dev &&
     a.ino === b.ino &&
     a.size === b.size &&
     a.mtimeNs === b.mtimeNs &&
@@ -166,12 +249,19 @@ function hasUnsafeSqliteSidecar(dbPath: string): boolean {
   return false;
 }
 
+export function isSafeSqlitePath(dbPath: string): boolean {
+  return isRegularNonSymlinkFile(dbPath) && !hasUnsafeSqliteSidecar(dbPath);
+}
+
 export function readSqliteVersionTag(dbPath: string): string {
-  if (!isRegularNonSymlinkFile(dbPath) || hasUnsafeSqliteSidecar(dbPath)) return '';
+  if (!isSafeSqlitePath(dbPath)) return '';
+  const walActive = hasActiveWalFile(dbPath);
   const pair = captureWalPairSnapshot(dbPath, `${dbPath}-wal`);
-  if (pair.db === null && pair.wal === null) return '';
+  if (pair.db === null || (walActive && pair.wal === null)) return '';
   const fmt = (snap: FileVersionSnapshot | null): string =>
-    snap === null ? 'none' : `${snap.ino}:${snap.size}:${snap.mtimeNs}:${snap.ctimeNs}:${snap.headHex}:${snap.tailHex}`;
+    snap === null
+      ? 'none'
+      : `${snap.dev}:${snap.ino}:${snap.size}:${snap.mtimeNs}:${snap.ctimeNs}:${snap.headHex}:${snap.tailHex}`;
   return createHash('sha256')
     .update(`${fmt(pair.db)}|${fmt(pair.wal)}`)
     .digest('hex')
@@ -208,6 +298,34 @@ function isDeadlineExceeded(options?: ReadonlyDbOptions): boolean {
   return now() >= options.deadlineMs;
 }
 
+function removeTempDirQuietly(tmpDir: string): void {
+  if (tmpDir.length === 0) return;
+  try {
+    rmSync(tmpDir, { recursive: true, force: true });
+  } catch {
+    // Ignore temp cleanup errors.
+  }
+}
+
+function resolveSnapshotLimits(options?: ReadonlyDbOptions): {
+  readonly maxAttempts: number;
+  readonly maxCopyBytes: bigint;
+} {
+  return {
+    maxAttempts: Math.max(1, options?.maxAttempts ?? WAL_COPY_MAX_ATTEMPTS),
+    maxCopyBytes: BigInt(options?.maxCopyBytes ?? DEFAULT_MAX_COPY_BYTES),
+  };
+}
+
+function withTempSnapshotDir<T>(fn: (tmpDbPath: string) => T): T {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'agy-hud-rodb-'));
+  try {
+    return fn(path.join(tmpDir, 'snapshot.db'));
+  } finally {
+    removeTempDirQuietly(tmpDir);
+  }
+}
+
 function readViaTempWalSnapshot<T>(
   dbPath: string,
   reader: (db: DatabaseSync) => T,
@@ -216,67 +334,110 @@ function readViaTempWalSnapshot<T>(
   const sqlite = getSqliteModule();
   if (sqlite === null) return { status: 'failed' };
   const walPath = `${dbPath}-wal`;
-  const maxAttempts = Math.max(1, options?.maxAttempts ?? WAL_COPY_MAX_ATTEMPTS);
+  const { maxAttempts, maxCopyBytes } = resolveSnapshotLimits(options);
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    if (isDeadlineExceeded(options)) return { status: 'failed' };
+    if (isDeadlineExceeded(options) || !isSafeSqlitePath(dbPath)) return { status: 'failed' };
     const before = captureWalPairSnapshot(dbPath, walPath);
     if (before.db === null) return { status: 'failed' };
-    if (before.wal === null || before.wal.size === 0n) {
+    if (before.wal === null) {
+      return !isSafeSqlitePath(dbPath) || hasActiveWalFile(dbPath) ? { status: 'failed' } : { status: 'no-wal' };
+    }
+    if (before.wal.size === 0n) {
       return { status: 'no-wal' };
     }
-    if (options?.maxCopyBytes !== undefined && before.db.size + before.wal.size > BigInt(options.maxCopyBytes)) {
+    if (before.db.size + before.wal.size > maxCopyBytes) {
       return { status: 'failed' };
     }
     if (isDeadlineExceeded(options)) return { status: 'failed' };
 
-    let tmpDir = '';
-    let db: DatabaseSync | null = null;
     try {
-      tmpDir = mkdtempSync(path.join(os.tmpdir(), 'agy-hud-rodb-'));
-      const tmpDbPath = path.join(tmpDir, 'snapshot.db');
-      const tmpWalPath = `${tmpDbPath}-wal`;
-      copyFileSync(dbPath, tmpDbPath);
-      makeTempWritable(tmpDbPath);
-      options?.onAfterMainCopy?.(attempt);
-      if (isDeadlineExceeded(options)) return { status: 'failed' };
-      copyFileSync(walPath, tmpWalPath);
-      makeTempWritable(tmpWalPath);
+      const outcome = withTempSnapshotDir<{ status: 'ok'; value: T } | { status: 'retry' } | { status: 'failed' }>(
+        (tmpDbPath) => {
+          let db: DatabaseSync | null = null;
+          try {
+            const copiedDb = copyRegularFileNoFollowSync(dbPath, tmpDbPath, before.db!, maxCopyBytes);
+            if (copiedDb === null) return { status: 'retry' };
+            options?.onAfterMainCopy?.(attempt);
+            if (isDeadlineExceeded(options)) return { status: 'failed' };
+            const copiedWal = copyRegularFileNoFollowSync(
+              walPath,
+              `${tmpDbPath}-wal`,
+              before.wal!,
+              maxCopyBytes - copiedDb,
+            );
+            if (copiedWal === null) return { status: 'retry' };
 
-      const after = captureWalPairSnapshot(dbPath, walPath);
-      if (!isWalPairSnapshotEqual(before, after)) {
-        continue;
-      }
-      const tmpDbStat = lstatIfPresentSync(tmpDbPath);
-      const tmpWalStat = lstatIfPresentSync(tmpWalPath);
-      if (
-        tmpDbStat === null ||
-        tmpWalStat === null ||
-        BigInt(tmpDbStat.size) !== before.db.size ||
-        BigInt(tmpWalStat.size) !== before.wal.size
-      ) {
-        continue;
-      }
-      if (isDeadlineExceeded(options)) return { status: 'failed' };
+            const after = captureWalPairSnapshot(dbPath, walPath);
+            if (
+              !isWalPairSnapshotEqual(before, after) ||
+              copiedDb !== before.db!.size ||
+              copiedWal !== before.wal!.size
+            ) {
+              return { status: 'retry' };
+            }
+            if (isDeadlineExceeded(options) || !isSafeSqlitePath(dbPath)) return { status: 'failed' };
 
-      db = new sqlite.DatabaseSync(tmpDbPath, { timeout: SQLITE_TIMEOUT_MS });
-      db.prepare('PRAGMA schema_version').get();
-      const value = reader(db);
-      return { status: 'ok', value };
+            db = new sqlite.DatabaseSync(tmpDbPath, { timeout: SQLITE_TIMEOUT_MS });
+            db.prepare('PRAGMA schema_version').get();
+            return { status: 'ok', value: reader(db) };
+          } finally {
+            closeDbQuietly(db);
+          }
+        },
+      );
+      if (outcome.status !== 'retry') return outcome;
     } catch {
       // Retry if the live writer checkpointed or rotated WAL mid-copy.
-    } finally {
-      closeDbQuietly(db);
-      if (tmpDir.length > 0) {
-        try {
-          rmSync(tmpDir, { recursive: true, force: true });
-        } catch {
-          // Ignore temp cleanup errors.
-        }
-      }
     }
   }
   return { status: 'failed' };
+}
+
+function readViaTempImmutableSnapshot<T>(
+  dbPath: string,
+  reader: (db: DatabaseSync) => T,
+  options?: ReadonlyDbOptions,
+): T | null {
+  const { maxAttempts, maxCopyBytes } = resolveSnapshotLimits(options);
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (isDeadlineExceeded(options) || !isSafeSqlitePath(dbPath)) return null;
+    const before = captureFileVersion(dbPath, SQLITE_HEADER_BYTES, 0);
+    if (before === null || before.size > maxCopyBytes) return null;
+    if (attempt === 0) options?.onBeforeImmutableCopy?.();
+    if (isDeadlineExceeded(options)) return null;
+
+    try {
+      const outcome = withTempSnapshotDir<{ status: 'ok'; value: T } | { status: 'retry' } | { status: 'failed' }>(
+        (tmpDbPath) => {
+          let db: DatabaseSync | null = null;
+          try {
+            const copiedDb = copyRegularFileNoFollowSync(dbPath, tmpDbPath, before, maxCopyBytes);
+            if (copiedDb === null) {
+              return isSafeSqlitePath(dbPath) ? { status: 'retry' } : { status: 'failed' };
+            }
+            const after = captureFileVersion(dbPath, SQLITE_HEADER_BYTES, 0);
+            if (!isFileVersionEqual(before, after) || copiedDb !== before.size) {
+              return { status: 'retry' };
+            }
+            if (isDeadlineExceeded(options) || !isSafeSqlitePath(dbPath)) return { status: 'failed' };
+
+            db = openImmutableDb(tmpDbPath);
+            if (db === null) return { status: 'failed' };
+            return { status: 'ok', value: reader(db) };
+          } finally {
+            closeDbQuietly(db);
+          }
+        },
+      );
+      if (outcome.status === 'ok') return outcome.value;
+      if (outcome.status === 'failed') return null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 export function withReadonlyDb<T>(
@@ -285,26 +446,18 @@ export function withReadonlyDb<T>(
   options?: ReadonlyDbOptions,
 ): T | null {
   if (isDeadlineExceeded(options)) return null;
-  if (!isRegularNonSymlinkFile(dbPath) || hasUnsafeSqliteSidecar(dbPath)) return null;
+  if (!isSafeSqlitePath(dbPath)) return null;
   if (hasActiveWalFile(dbPath)) {
     const snap = readViaTempWalSnapshot(dbPath, reader, options);
     if (snap.status === 'ok') {
       return snap.value;
     }
-    if (snap.status === 'failed' && (isDeadlineExceeded(options) || hasActiveWalFile(dbPath))) {
+    if (
+      snap.status === 'failed' &&
+      (isDeadlineExceeded(options) || !isSafeSqlitePath(dbPath) || hasActiveWalFile(dbPath))
+    ) {
       return null;
     }
   }
-  if (isDeadlineExceeded(options)) return null;
-  const db = openImmutableDb(dbPath);
-  if (db === null) {
-    return null;
-  }
-  try {
-    return reader(db);
-  } catch {
-    return null;
-  } finally {
-    closeDbQuietly(db);
-  }
+  return readViaTempImmutableSnapshot(dbPath, reader, options);
 }

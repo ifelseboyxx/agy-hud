@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { discoverSessions } from '../session-discovery.ts';
-import { loadSummaryDbSnapshot } from '../session-summary-db.ts';
+import { loadSummaryDbChildLinks, loadSummaryDbSnapshot } from '../session-summary-db.ts';
 
 interface SummaryRowSeed {
   id: string;
@@ -293,5 +293,40 @@ void describe('CLI session discovery', () => {
     const third = loadSummaryDbSnapshot(cliHome);
     assert.notEqual(third, first);
     assert.equal(third?.rows[0]?.title, 'Updated Title');
+  });
+
+  void it('reuses cached summary DB child links across unchanged reads and invalidates on DB mutation', () => {
+    const dbPath = path.join(cliHome, 'conversation_summaries.db');
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(
+        'CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT, nesting_depth INTEGER, agent_name TEXT, killed INTEGER)',
+      );
+      db.prepare(
+        'INSERT INTO conversation_summaries (conversation_id, parent_conversation_id, nesting_depth, agent_name, killed) VALUES (?, ?, ?, ?, ?)',
+      ).run('child-1', 'parent-cache-1', 1, 'Alpha', 0);
+    } finally {
+      db.close();
+    }
+
+    const first = loadSummaryDbChildLinks(cliHome, 'parent-cache-1');
+    const second = loadSummaryDbChildLinks(cliHome, 'parent-cache-1');
+    assert.equal(first.length, 1);
+    assert.equal(first[0]?.convId, 'child-1');
+    assert.equal(first, second, 'unchanged summary DB must reuse cached child-link array');
+
+    const db2 = new DatabaseSync(dbPath);
+    try {
+      db2
+        .prepare(
+          'INSERT INTO conversation_summaries (conversation_id, parent_conversation_id, nesting_depth, agent_name, killed) VALUES (?, ?, ?, ?, ?)',
+        )
+        .run('child-2', 'parent-cache-1', 1, 'Beta', 0);
+    } finally {
+      db2.close();
+    }
+    const third = loadSummaryDbChildLinks(cliHome, 'parent-cache-1');
+    assert.notEqual(third, first);
+    assert.equal(third.length, 2);
   });
 });
