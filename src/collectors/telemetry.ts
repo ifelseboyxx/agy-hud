@@ -1,7 +1,12 @@
 import { existsSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 
-import { telemetryCacheFileName } from '../core/cache-registry.ts';
+import {
+  LEGACY_TELEMETRY_CACHE_VERSION,
+  TELEMETRY_CACHE_VERSION,
+  telemetryCacheFileName,
+} from '../core/cache-registry.ts';
+import { EXTENDED_CONTEXT_BREAKDOWN_KEYS } from '../core/context-breakdown.ts';
 import { readRegularJsonObjectSync, writeBoundedPrivateJsonCache } from '../core/fs-utils.ts';
 import { isFiniteNum, isPlainObject } from '../core/guards.ts';
 import { resolveCliSubdirFile, resolveConversationId, sanitizeSessionId } from '../core/safe-path.ts';
@@ -16,7 +21,7 @@ import {
   type TailGenExtras,
 } from './proto-wire.ts';
 import { parseGenMetadataBlob, parseGenMetadataBlobWithTail } from './proto.ts';
-import { readSqliteVersionTag, withReadonlyDb } from './sqlite-readonly.ts';
+import { isSafeSqlitePath, readSqliteVersionTag, withReadonlyDb } from './sqlite-readonly.ts';
 import {
   createEmptyStepTiming,
   isStepTimingCache,
@@ -25,15 +30,21 @@ import {
 } from './step-timing.ts';
 import { evaluateSessionTelemetry } from './telemetry-analysis.ts';
 
-const TELEMETRY_CACHE_VERSION = 3;
+// Prefix guarantees a fallback-only cache entry never matches a 24-hex SHA-256 readSqliteVersionTag() value.
+const STALE_VERSION_TAG_PREFIX = 'stale:';
 const STEP_IN_BATCH_SIZE = 200;
 const STEP_STATUS_CANCELED = 6;
 const MAX_STEP_METADATA_TOTAL_BYTES = 16 * 1024 * 1024;
+const MAX_TELEMETRY_DB_COPY_BYTES = 128 * 1024 * 1024;
+const TELEMETRY_DB_DEADLINE_MS = 250;
 
 export interface LoadSessionTelemetryOptions {
   readonly settledHint?: boolean;
   readonly cacheOnly?: boolean;
   readonly tryConsumeDbOpen?: () => boolean;
+  readonly onBeforePostTagCheck?: () => void;
+  readonly deadlineMs?: number;
+  readonly maxCopyBytes?: number;
 }
 
 interface DbLoadResult {
@@ -42,6 +53,7 @@ interface DbLoadResult {
   ckpt: CompactionCheckpoint | null;
   stepTiming: StepTimingCache;
   tailStepPhase: TailStepPhase | null;
+  dbReadFailed?: boolean;
 }
 
 function toNumber(val: unknown): number {
@@ -114,68 +126,79 @@ function fetchUpdatedRows(
   cachedRows: Record<string, GenMetadataRow>,
   cachedTail: TailGenExtras | null,
   cachedStepTiming: StepTimingCache | null,
+  dbOptions?: { readonly deadlineMs?: number; readonly maxCopyBytes?: number },
 ): DbLoadResult | null {
-  return withReadonlyDb<DbLoadResult>(dbPath, (db) => {
-    const ckpt = fetchLatestCheckpoint(db);
-    const { stepTiming, tailStepPhase } = updateStepTimingIncremental(db, cachedStepTiming);
-    const statsRow = db.prepare('SELECT COUNT(*) AS cnt, COALESCE(MAX(idx), -1) AS max_idx FROM gen_metadata').get();
-    const count = isPlainObject(statsRow) ? toNumber(statsRow.cnt) : 0;
-    const maxIdx = isPlainObject(statsRow) ? toNumber(statsRow.max_idx) : -1;
-    if (count === 0) {
-      return { rows: {}, tail: null, ckpt, stepTiming, tailStepPhase };
-    }
+  const readonlyOpts = {
+    maxCopyBytes: dbOptions?.maxCopyBytes ?? MAX_TELEMETRY_DB_COPY_BYTES,
+    deadlineMs: dbOptions?.deadlineMs ?? Date.now() + TELEMETRY_DB_DEADLINE_MS,
+  };
+  return withReadonlyDb<DbLoadResult>(
+    dbPath,
+    (db) => {
+      const ckpt = fetchLatestCheckpoint(db);
+      const { stepTiming, tailStepPhase } = updateStepTimingIncremental(db, cachedStepTiming);
+      const statsRow = db.prepare('SELECT COUNT(*) AS cnt, COALESCE(MAX(idx), -1) AS max_idx FROM gen_metadata').get();
+      const count = isPlainObject(statsRow) ? toNumber(statsRow.cnt) : 0;
+      const maxIdx = isPlainObject(statsRow) ? toNumber(statsRow.max_idx) : -1;
+      if (count === 0) {
+        return { rows: {}, tail: null, ckpt, stepTiming, tailStepPhase };
+      }
 
-    let seed = cachedRows;
-    if (count < Object.keys(cachedRows).length) {
-      seed = {};
-    }
-    const keys = Object.keys(seed)
-      .map((k) => Number.parseInt(k, 10))
-      .filter((n) => Number.isFinite(n));
-    const startIdx = keys.length > 0 ? Math.max(...keys) : 0;
+      let seed = cachedRows;
+      if (count < Object.keys(cachedRows).length) {
+        seed = {};
+      }
+      const keys = Object.keys(seed)
+        .map((k) => Number.parseInt(k, 10))
+        .filter((n) => Number.isFinite(n));
+      const startIdx = keys.length > 0 ? Math.max(...keys) : 0;
 
-    const updated: Record<string, GenMetadataRow> = { ...seed };
-    let tail: TailGenExtras | null = cachedTail;
-    const dirtyKeys: string[] = [];
+      const updated: Record<string, GenMetadataRow> = { ...seed };
+      let tail: TailGenExtras | null = cachedTail;
+      const dirtyKeys: string[] = [];
 
-    const rows = db
-      .prepare(
-        "SELECT idx, CASE WHEN typeof(data) = 'blob' AND length(data) <= ? THEN data ELSE NULL END AS data FROM gen_metadata WHERE idx >= ? ORDER BY idx",
-      )
-      .iterate(MAX_PROTO_BLOB_BYTES, startIdx);
+      const rows = db
+        .prepare(
+          "SELECT idx, CASE WHEN typeof(data) = 'blob' AND length(data) <= ? THEN data ELSE NULL END AS data FROM gen_metadata WHERE idx >= ? ORDER BY idx",
+        )
+        .iterate(MAX_PROTO_BLOB_BYTES, startIdx);
 
-    for (const row of rows) {
-      if (!isPlainObject(row)) continue;
-      const idx = toNumber(row.idx);
-      const key = String(idx);
-      const blob = row.data instanceof Uint8Array ? row.data : null;
-      if (idx === maxIdx) {
-        const parsed = parseGenMetadataBlobWithTail(blob, true);
-        if (parsed !== null) {
-          updated[key] = parsed.row;
-          tail = parsed.tail;
-          dirtyKeys.push(key);
+      for (const row of rows) {
+        if (!isPlainObject(row)) continue;
+        const idx = toNumber(row.idx);
+        const key = String(idx);
+        const blob = row.data instanceof Uint8Array ? row.data : null;
+        if (idx === maxIdx) {
+          const parsed = parseGenMetadataBlobWithTail(blob, true);
+          if (parsed !== null) {
+            updated[key] = parsed.row;
+            tail = parsed.tail;
+            dirtyKeys.push(key);
+          } else {
+            delete updated[key];
+            tail = null;
+          }
         } else {
-          delete updated[key];
-          tail = null;
-        }
-      } else {
-        const parsed = parseGenMetadataBlob(blob);
-        if (parsed !== null) {
-          updated[key] = parsed;
-          dirtyKeys.push(key);
-        } else {
-          delete updated[key];
+          const parsed = parseGenMetadataBlob(blob);
+          if (parsed !== null) {
+            updated[key] = parsed;
+            dirtyKeys.push(key);
+          } else {
+            delete updated[key];
+          }
         }
       }
-    }
 
-    hydrateRowStepTimestamps(db, updated, dirtyKeys);
-    return { rows: updated, tail, ckpt, stepTiming, tailStepPhase };
-  });
+      hydrateRowStepTimestamps(db, updated, dirtyKeys);
+      return { rows: updated, tail, ckpt, stepTiming, tailStepPhase };
+    },
+    readonlyOpts,
+  );
 }
 
 interface CachedTelemetryLookup {
+  valid: boolean;
+  legacy: boolean;
   hit: boolean;
   settled: boolean;
   rows: Record<string, GenMetadataRow>;
@@ -185,7 +208,13 @@ interface CachedTelemetryLookup {
   tailStepPhase: TailStepPhase | null;
 }
 
-function isBreakdownCounts(val: unknown): val is ContextBreakdownCounts {
+function isOptionalFiniteNum(val: unknown): boolean {
+  return val === undefined || isFiniteNum(val);
+}
+
+// Back-compat (v0.1.2): allow optional extended TokenBreakdown keys only for legacy v3 fallback caches;
+// remove allowLegacyOptional when LEGACY_TELEMETRY_CACHE_VERSION is retired in v0.2.0.
+function isBreakdownCounts(val: unknown, allowLegacyOptional: boolean): val is ContextBreakdownCounts {
   return (
     isPlainObject(val) &&
     isFiniteNum(val.system) &&
@@ -193,14 +222,17 @@ function isBreakdownCounts(val: unknown): val is ContextBreakdownCounts {
     isFiniteNum(val.skills) &&
     isFiniteNum(val.tools) &&
     isFiniteNum(val.mcp) &&
-    isFiniteNum(val.messages)
+    isFiniteNum(val.messages) &&
+    EXTENDED_CONTEXT_BREAKDOWN_KEYS.every((key) =>
+      allowLegacyOptional ? isOptionalFiniteNum(val[key]) : isFiniteNum(val[key]),
+    )
   );
 }
 
-function isTailGenExtras(val: unknown): val is TailGenExtras {
+function isTailGenExtras(val: unknown, allowLegacyOptional: boolean): val is TailGenExtras {
   return (
     isPlainObject(val) &&
-    (val.breakdown === null || isBreakdownCounts(val.breakdown)) &&
+    (val.breakdown === null || isBreakdownCounts(val.breakdown, allowLegacyOptional)) &&
     isFiniteNum(val.truncationReason) &&
     isFiniteNum(val.planModelEnum) &&
     isFiniteNum(val.execModelEnum)
@@ -243,6 +275,8 @@ function readTelemetryCache(
   acceptAnyValid: boolean = false,
 ): CachedTelemetryLookup {
   const empty: CachedTelemetryLookup = {
+    valid: false,
+    legacy: false,
     hit: false,
     settled: false,
     rows: {},
@@ -252,27 +286,70 @@ function readTelemetryCache(
     tailStepPhase: null,
   };
   const parsed = readRegularJsonObjectSync(cacheFile, MAX_ACTIVITY_CACHE_BYTES, { requirePrivateMode: true });
-  if (parsed === null || parsed.v !== TELEMETRY_CACHE_VERSION) return empty;
+  if (parsed === null) return empty;
+  const isLegacy = parsed.v === LEGACY_TELEMETRY_CACHE_VERSION;
+  if (parsed.v !== TELEMETRY_CACHE_VERSION && !isLegacy) return empty;
   const versionTag = typeof parsed.versionTag === 'string' && parsed.versionTag.length > 0 ? parsed.versionTag : null;
   const rows = parseCachedRows(parsed.rows);
   if (versionTag === null || rows === null) return empty;
-  const tail = isTailGenExtras(parsed.tail) ? parsed.tail : null;
+  const tail = isTailGenExtras(parsed.tail, isLegacy) ? parsed.tail : null;
   const ckpt = isCompactionCheckpoint(parsed.ckpt) ? parsed.ckpt : null;
   const stepTiming = isStepTimingCache(parsed.stepTiming) ? parsed.stepTiming : null;
   const tailStepPhase = parseTailStepPhase(parsed.tailStepPhase);
-  const settled = parsed.settled === true;
-  const hit = acceptAnyValid ? true : expectedVersionTag !== null ? versionTag === expectedVersionTag : settled;
-  return { hit, settled, rows, tail, ckpt, stepTiming, tailStepPhase };
+  // Legacy v3 entries only satisfy fallback reads (cacheOnly / transient DB failure); fresh & settled hits require v4.
+  const settled = !isLegacy && parsed.settled === true;
+  const hit = acceptAnyValid
+    ? true
+    : isLegacy
+      ? false
+      : expectedVersionTag !== null
+        ? versionTag === expectedVersionTag
+        : settled;
+  return { valid: true, legacy: isLegacy, hit, settled, rows, tail, ckpt, stepTiming, tailStepPhase };
+}
+
+function cachedLookupToResult(cached: CachedTelemetryLookup): DbLoadResult {
+  return {
+    rows: cached.rows,
+    tail: cached.tail,
+    ckpt: cached.ckpt,
+    stepTiming: cached.stepTiming ?? createEmptyStepTiming(),
+    tailStepPhase: cached.tailStepPhase,
+  };
+}
+
+function writeTelemetryCache(
+  cacheFile: string,
+  versionTag: string,
+  result: DbLoadResult,
+  settled: boolean = false,
+): void {
+  writeBoundedPrivateJsonCache(
+    cacheFile,
+    {
+      v: TELEMETRY_CACHE_VERSION,
+      versionTag,
+      rows: result.rows,
+      tail: result.tail,
+      ckpt: result.ckpt,
+      stepTiming: result.stepTiming,
+      tailStepPhase: result.tailStepPhase,
+      ...(settled ? { settled: true } : {}),
+    },
+    MAX_ACTIVITY_CACHE_BYTES,
+  );
 }
 
 function loadDbRows(
   dataRoot: string,
   cacheCliHome: string,
   convId: string,
-  settledHint: boolean = false,
-  cacheOnly: boolean = false,
-  tryConsumeDbOpen?: () => boolean,
+  options?: LoadSessionTelemetryOptions,
 ): DbLoadResult {
+  const settledHint = options?.settledHint === true;
+  const cacheOnly = options?.cacheOnly === true;
+  const tryConsumeDbOpen = options?.tryConsumeDbOpen;
+  const onBeforePostTagCheck = options?.onBeforePostTagCheck;
   const empty: DbLoadResult = {
     rows: {},
     tail: null,
@@ -287,108 +364,57 @@ function loadDbRows(
 
   if (cacheOnly) {
     const cachedOnly = readTelemetryCache(cacheFile, null, true);
-    if (!cachedOnly.hit) return empty;
-    return {
-      rows: cachedOnly.rows,
-      tail: cachedOnly.tail,
-      ckpt: cachedOnly.ckpt,
-      stepTiming: cachedOnly.stepTiming ?? createEmptyStepTiming(),
-      tailStepPhase: cachedOnly.tailStepPhase,
-    };
+    return cachedOnly.hit ? cachedLookupToResult(cachedOnly) : empty;
   }
 
   if (settledHint) {
     const settledCached = readTelemetryCache(cacheFile, null);
     if (settledCached.settled) {
-      return {
-        rows: settledCached.rows,
-        tail: settledCached.tail,
-        ckpt: settledCached.ckpt,
-        stepTiming: settledCached.stepTiming ?? createEmptyStepTiming(),
-        tailStepPhase: settledCached.tailStepPhase,
-      };
+      return cachedLookupToResult(settledCached);
     }
   }
 
   const dbPath = resolveCliSubdirFile(dataRoot, 'conversations', `${safeId}.db`);
   if (dbPath === null || !existsSync(dbPath)) return empty;
   const versionTag = readSqliteVersionTag(dbPath);
-  if (versionTag.length === 0) return empty;
+  if (versionTag.length === 0) {
+    if (!isSafeSqlitePath(dbPath)) return empty;
+    const lastKnown = readTelemetryCache(cacheFile, null, true);
+    return lastKnown.hit ? cachedLookupToResult(lastKnown) : { ...empty, dbReadFailed: true };
+  }
 
   const cached = readTelemetryCache(cacheFile, versionTag);
   if (cached.hit) {
+    const cachedResult = cachedLookupToResult(cached);
     if (settledHint && !cached.settled) {
-      writeBoundedPrivateJsonCache(
-        cacheFile,
-        {
-          v: TELEMETRY_CACHE_VERSION,
-          versionTag,
-          rows: cached.rows,
-          tail: cached.tail,
-          ckpt: cached.ckpt,
-          stepTiming: cached.stepTiming ?? createEmptyStepTiming(),
-          tailStepPhase: cached.tailStepPhase,
-          settled: true,
-        },
-        MAX_ACTIVITY_CACHE_BYTES,
-      );
+      writeTelemetryCache(cacheFile, versionTag, cachedResult, true);
     }
-    return {
-      rows: cached.rows,
-      tail: cached.tail,
-      ckpt: cached.ckpt,
-      stepTiming: cached.stepTiming ?? createEmptyStepTiming(),
-      tailStepPhase: cached.tailStepPhase,
-    };
+    return cachedResult;
   }
 
   if (tryConsumeDbOpen !== undefined && !tryConsumeDbOpen()) {
-    return {
-      rows: cached.rows,
-      tail: cached.tail,
-      ckpt: cached.ckpt,
-      stepTiming: cached.stepTiming ?? createEmptyStepTiming(),
-      tailStepPhase: cached.tailStepPhase,
-    };
+    return cached.valid ? cachedLookupToResult(cached) : { ...empty, dbReadFailed: true };
   }
 
   let loaded: DbLoadResult | null;
   try {
-    loaded = fetchUpdatedRows(dbPath, cached.rows, cached.tail, cached.stepTiming);
+    loaded = fetchUpdatedRows(dbPath, cached.rows, cached.legacy ? null : cached.tail, cached.stepTiming, {
+      deadlineMs: options?.deadlineMs,
+      maxCopyBytes: options?.maxCopyBytes,
+    });
   } catch {
-    return {
-      rows: cached.rows,
-      tail: cached.tail,
-      ckpt: cached.ckpt,
-      stepTiming: cached.stepTiming ?? createEmptyStepTiming(),
-      tailStepPhase: cached.tailStepPhase,
-    };
+    return cached.valid ? cachedLookupToResult(cached) : { ...empty, dbReadFailed: true };
   }
   if (loaded === null) {
-    return {
-      rows: cached.rows,
-      tail: cached.tail,
-      ckpt: cached.ckpt,
-      stepTiming: cached.stepTiming ?? createEmptyStepTiming(),
-      tailStepPhase: cached.tailStepPhase,
-    };
+    return cached.valid ? cachedLookupToResult(cached) : { ...empty, dbReadFailed: true };
   }
 
-  if (readSqliteVersionTag(dbPath) === versionTag) {
-    writeBoundedPrivateJsonCache(
-      cacheFile,
-      {
-        v: TELEMETRY_CACHE_VERSION,
-        versionTag,
-        rows: loaded.rows,
-        tail: loaded.tail,
-        ckpt: loaded.ckpt,
-        stepTiming: loaded.stepTiming,
-        tailStepPhase: loaded.tailStepPhase,
-        ...(settledHint ? { settled: true } : {}),
-      },
-      MAX_ACTIVITY_CACHE_BYTES,
-    );
+  onBeforePostTagCheck?.();
+  const postTag = readSqliteVersionTag(dbPath);
+  if (postTag === versionTag) {
+    writeTelemetryCache(cacheFile, versionTag, loaded, settledHint);
+  } else if (postTag.length > 0 || isSafeSqlitePath(dbPath)) {
+    writeTelemetryCache(cacheFile, `${STALE_VERSION_TAG_PREFIX}${versionTag}`, loaded, false);
   }
   return loaded;
 }
@@ -403,14 +429,7 @@ export function loadSessionTelemetryFromRoot(
 ): SessionTelemetry {
   const loaded =
     convId !== null
-      ? loadDbRows(
-          dataRoot,
-          cacheCliHome,
-          convId,
-          options?.settledHint === true,
-          options?.cacheOnly === true,
-          options?.tryConsumeDbOpen,
-        )
+      ? loadDbRows(dataRoot, cacheCliHome, convId, options)
       : { rows: {}, tail: null, ckpt: null, stepTiming: createEmptyStepTiming(), tailStepPhase: null };
 
   const ordered = Object.keys(loaded.rows)
@@ -426,6 +445,7 @@ export function loadSessionTelemetryFromRoot(
     cliSettings,
     stepTiming: loaded.stepTiming,
     tailStepPhase: loaded.tailStepPhase,
+    dbReadFailed: loaded.dbReadFailed,
   });
 }
 

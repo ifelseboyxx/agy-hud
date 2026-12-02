@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 
-import { telemetryCacheFileName } from '../core/cache-registry.ts';
+import { TELEMETRY_CACHE_VERSION, telemetryCacheFileName } from '../core/cache-registry.ts';
 import { readRegularJsonObjectSync } from '../core/fs-utils.ts';
 import { isFiniteNum, isPlainObject } from '../core/guards.ts';
 import { resolveCliSubdirFile, sanitizeSessionId } from '../core/safe-path.ts';
@@ -21,7 +21,7 @@ const STEP_STATUS_GENERATING = 8;
 const TERMINAL_STEP_STATUSES: ReadonlySet<number> = new Set([3, 4, 6, 7]);
 const MAX_SINGLE_INTERVAL_SEC = 86_400;
 const PHASE_PROBE_DEADLINE_MS = 50;
-const TELEMETRY_CACHE_VERSION = 3;
+const MAX_PHASE_PROBE_COPY_BYTES = 64 * 1024 * 1024;
 
 export type TimeInterval = readonly [number, number];
 
@@ -192,7 +192,9 @@ function readCachedTailPhase(
   versionTag: string,
 ): { readonly tailStepPhase: TailStepPhase | null; readonly lastErrorCode: ModelErrorReason | null } | null {
   const parsed = readRegularJsonObjectSync(cacheFile, MAX_ACTIVITY_CACHE_BYTES, { requirePrivateMode: true });
-  if (parsed === null || parsed.v !== TELEMETRY_CACHE_VERSION || parsed.versionTag !== versionTag) return null;
+  if (parsed === null || parsed.v !== TELEMETRY_CACHE_VERSION || parsed.versionTag !== versionTag) {
+    return null;
+  }
   const rawPhase = parsed.tailStepPhase;
   const tailStepPhase: TailStepPhase | null =
     rawPhase === 'working' || rawPhase === 'tool_use' || rawPhase === 'error' ? rawPhase : null;
@@ -276,7 +278,7 @@ export function readSessionTailPhaseFallback(
       }
       return { tailStepPhase, lastErrorCode };
     },
-    { deadlineMs: Date.now() + PHASE_PROBE_DEADLINE_MS },
+    { deadlineMs: Date.now() + PHASE_PROBE_DEADLINE_MS, maxCopyBytes: MAX_PHASE_PROBE_COPY_BYTES },
   );
   return probed ?? none;
 }

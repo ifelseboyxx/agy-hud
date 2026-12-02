@@ -1,6 +1,10 @@
 export const STATUSLINE_BACKUP_FILE: string = 'agy-hud-statusline-backup.json';
 export const PROC_CACHE_FILE: string = 'agy_hud_proc.json';
 export const SESSIONS_CACHE_FILE: string = 'agy_hud_sessions.json';
+export const TELEMETRY_CACHE_VERSION: number = 4;
+// Back-compat (v0.1.2): retain v3 telemetry caches as fallback-only until v0.2.0 so pre-upgrade caches never
+// short-circuit fresh/settled DB reads after TokenBreakdown (1..10) and host byte-approx compaction changes.
+export const LEGACY_TELEMETRY_CACHE_VERSION: number = 3;
 
 export const PROC_LOCK_FILE: string = '.agy_hud_proc.lock';
 export const CLI_SETTINGS_LOCK_FILE: string = '.agy-hud-settings.lock';

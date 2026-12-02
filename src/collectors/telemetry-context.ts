@@ -1,3 +1,4 @@
+import { normalizeFixedBreakdownCounts, resolveRowEffectiveContextUsed } from '../core/context-breakdown.ts';
 import { isPlainObject, nonEmptyStr } from '../core/guards.ts';
 import { LEGACY_ORCHESTRATOR_ENUMS } from '../core/model-names.ts';
 import type {
@@ -84,15 +85,17 @@ function computeCompactionSummary(
   for (const row of valid) {
     const stepPos = row.stepIdx ?? -1;
     const producedPos = row.minStepIdx ?? (stepPos >= 0 ? stepPos + 1 : -1);
-    if (stepPos >= 0 && stepPos < ckpt.idx && row.ctxUsed > 0) {
-      preUsed = row.ctxUsed;
-    } else if (!compacted && postUsed === null && producedPos > ckpt.idx && row.ctxUsed > 0) {
-      postUsed = row.ctxUsed;
+    const rowUsed = resolveRowEffectiveContextUsed(row.ctxUsed, row.in + row.cw + row.cr);
+    if (stepPos >= 0 && stepPos < ckpt.idx && rowUsed > 0) {
+      preUsed = rowUsed;
+    } else if (!compacted && postUsed === null && producedPos > ckpt.idx && rowUsed > 0) {
+      postUsed = rowUsed;
     }
   }
   if (preUsed === null && valid.length > 0) {
     const last = valid[valid.length - 1];
-    if (last && last.ctxUsed > 0) preUsed = last.ctxUsed;
+    const lastUsed = last ? resolveRowEffectiveContextUsed(last.ctxUsed, last.in + last.cw + last.cr) : 0;
+    if (lastUsed > 0) preUsed = lastUsed;
   }
   return { count: ckpt.compactionCount, active: compacted, preUsed, postUsed };
 }
@@ -116,7 +119,8 @@ export function evaluateContextAndRoles(
     }
     if (row.modelEnum !== undefined) group.enums.add(row.modelEnum);
     group.genCount += 1;
-    if (row.ctxUsed > 0) group.lastCtxUsed = row.ctxUsed;
+    const rowUsed = resolveRowEffectiveContextUsed(row.ctxUsed, row.in + row.cw + row.cr);
+    if (rowUsed > 0) group.lastCtxUsed = rowUsed;
     if (row.ctxMax > 0) group.lastCtxMax = row.ctxMax;
   }
 
@@ -162,20 +166,18 @@ export function evaluateContextAndRoles(
       : last && last.ctxUsed > 0
         ? last.ctxUsed
         : null;
+  const lastStepIn = last ? last.in + last.cw + last.cr : 0;
+  const effectiveUsed = !compacted && ctxUsed !== null ? resolveRowEffectiveContextUsed(ctxUsed, lastStepIn) : ctxUsed;
 
   let contextBreakdown: ContextBreakdownSummary | null = null;
-  if (tailBreakdown !== null && ctxMax !== null && ctxUsed !== null) {
+  if (tailBreakdown !== null && ctxMax !== null && effectiveUsed !== null) {
     const messages = compacted && ckpt !== null ? ckpt.msgTokensEstimate : tailBreakdown.messages;
     contextBreakdown = {
-      system: tailBreakdown.system,
-      rules: tailBreakdown.rules,
-      skills: tailBreakdown.skills,
-      tools: tailBreakdown.tools,
-      mcp: tailBreakdown.mcp,
+      ...normalizeFixedBreakdownCounts(tailBreakdown),
       messages,
-      free: Math.max(0, ctxMax - ctxUsed),
+      free: Math.max(0, ctxMax - effectiveUsed),
       budget: ctxMax,
-      used: ctxUsed,
+      used: effectiveUsed,
       compacted,
       estimatedMessages: compacted,
     };
@@ -185,7 +187,7 @@ export function evaluateContextAndRoles(
 
   const truncationCode = tail?.truncationReason ?? 0;
   const truncationReason = truncationCode === 1 ? 'cache-ttl-expired' : truncationCode === 2 ? 'max-token-limit' : null;
-  const compaction = computeCompactionSummary(valid, ckpt, compacted, ctxUsed);
+  const compaction = computeCompactionSummary(valid, ckpt, compacted, effectiveUsed);
 
   return { ctxUsed, ctxMax, contextBreakdown, compaction, modelRoles, truncationReason };
 }

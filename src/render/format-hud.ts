@@ -1,3 +1,4 @@
+import { resolveEffectiveContextUsed } from '../core/context-breakdown.ts';
 import { isFiniteNum } from '../core/guards.ts';
 import { resolveEffectiveHudConfig } from '../core/hud-config.ts';
 import type {
@@ -43,8 +44,9 @@ export function resolveEffectiveExceeds200k(
   data: StatusLineData,
   telemetry: SessionTelemetry | null | undefined,
 ): boolean {
-  if (telemetry !== null && telemetry !== undefined && telemetry.genCount > 0 && isFiniteNum(telemetry.ctxUsed)) {
-    return telemetry.ctxUsed > 200_000;
+  const effectiveUsed = resolveEffectiveContextUsed(telemetry);
+  if (telemetry !== null && telemetry !== undefined && telemetry.genCount > 0 && effectiveUsed !== null) {
+    return effectiveUsed > 200_000;
   }
   if (telemetry?.compacted === true && isFiniteNum(telemetry.ctxUsed) && telemetry.ctxUsed <= 200_000) {
     return false;
@@ -56,9 +58,9 @@ export function normalizeEffectiveStatusData(
   data: StatusLineData,
   telemetry: SessionTelemetry | null | undefined,
 ): StatusLineData {
-  return data.exceeds_200k_tokens === true && !resolveEffectiveExceeds200k(data, telemetry)
-    ? { ...data, exceeds_200k_tokens: false }
-    : data;
+  const effectiveExceeds = resolveEffectiveExceeds200k(data, telemetry);
+  const currentExceeds = data.exceeds_200k_tokens === true;
+  return effectiveExceeds !== currentExceeds ? { ...data, exceeds_200k_tokens: effectiveExceeds } : data;
 }
 
 export function formatHudLines(input: FormatHudLinesInput): string[] {

@@ -406,8 +406,14 @@ export function renderStructuredInspectorLines(
   }
 
   if (includesInspectorSection(active, 'context') && (active.has('context') || hasContextSectionContent(snapshot))) {
-    appendContextSection(lines, snapshot, maxCols, palette, useColor, (heading, width) =>
-      buildSectionRule(heading, width, palette),
+    appendContextSection(
+      lines,
+      snapshot,
+      maxCols,
+      palette,
+      useColor,
+      (heading, width) => buildSectionRule(heading, width, palette),
+      wrapInspectorChips,
     );
   }
 

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
+import { sumFixedContextOverhead } from '../core/context-breakdown.ts';
 import { isFiniteNum, isPlainObject } from '../core/guards.ts';
 import { parseCheckpointPayloadProto } from './proto-steps.ts';
 import { type ContextBreakdownCounts, type GenMetadataRow, MAX_PROTO_BLOB_BYTES } from './proto-wire.ts';
@@ -7,7 +8,7 @@ import { type ContextBreakdownCounts, type GenMetadataRow, MAX_PROTO_BLOB_BYTES 
 const STEP_TYPE_CHECKPOINT = 23;
 const STEP_TYPE_PLANNER = 15;
 const STEP_STATUS_DONE = 3;
-const CJK_CHAR_RE = /[\u3400-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]/;
+const BYTES_PER_TOKEN_DIVISOR = 3;
 
 export interface CompactionCheckpoint {
   idx: number;
@@ -23,17 +24,17 @@ function toInt(val: unknown): number {
   return 0;
 }
 
-export function estimateCjkAwareTokens(texts: readonly string[]): number {
-  let cjkChars = 0;
-  let otherChars = 0;
+function estimateByteApproxLen(byteLen: number): number {
+  return byteLen > 0 ? Math.floor((byteLen + BYTES_PER_TOKEN_DIVISOR - 1) / BYTES_PER_TOKEN_DIVISOR) : 0;
+}
+
+/** Matches Antigravity CLI's ByteApproximationTokenCounter: floor((utf8Bytes + 2) / 3) per message. */
+export function estimateByteApproxTokens(texts: readonly string[]): number {
+  let total = 0;
   for (const text of texts) {
-    for (const ch of text) {
-      if (CJK_CHAR_RE.test(ch)) cjkChars += 1;
-      else otherChars += 1;
-    }
+    total += estimateByteApproxLen(Buffer.byteLength(text, 'utf8'));
   }
-  if (cjkChars === 0 && otherChars === 0) return 0;
-  return Math.max(1, Math.ceil(cjkChars * 1.15 + otherChars / 3.8));
+  return total;
 }
 
 export function isCompactionCheckpoint(val: unknown): val is CompactionCheckpoint {
@@ -72,7 +73,7 @@ export function fetchLatestCheckpoint(db: DatabaseSync): CompactionCheckpoint | 
     const blob = isPlainObject(payloadRow) && payloadRow.payload instanceof Uint8Array ? payloadRow.payload : null;
     const decodedTexts = parseCheckpointPayloadProto(blob);
     const msgTokensEstimate =
-      decodedTexts.length > 0 ? estimateCjkAwareTokens(decodedTexts) : Math.max(1, Math.floor(payloadLen / 4));
+      decodedTexts.length > 0 ? estimateByteApproxTokens(decodedTexts) : Math.max(1, estimateByteApproxLen(payloadLen));
 
     const postRow = db
       .prepare(
@@ -109,8 +110,7 @@ export function computeCompactedUsed(
 ): number {
   let fixedOverhead = 0;
   if (tailBreakdown !== null) {
-    fixedOverhead =
-      tailBreakdown.system + tailBreakdown.rules + tailBreakdown.skills + tailBreakdown.tools + tailBreakdown.mcp;
+    fixedOverhead = sumFixedContextOverhead(tailBreakdown);
   } else {
     const lastRow = validRows[validRows.length - 1];
     const preIn = lastRow ? lastRow.in + lastRow.cw + lastRow.cr : 0;

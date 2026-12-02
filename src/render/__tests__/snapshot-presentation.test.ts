@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { FIXED_CONTEXT_BREAKDOWN_SPECS } from '../../core/context-breakdown.ts';
 import { renderSnapshotMarkdownWithDigest } from '../osc8-markdown.ts';
 import {
   buildContextSectionModel,
@@ -44,16 +45,63 @@ void describe('shared Activity Snapshot presentation model and digest seam', () 
       1_000_000,
     );
     assert.ok(model !== null);
-    assert.equal(model.headingSuffix, ' · 256k/512k (50%)');
+    assert.equal(model.headingSuffix, ' · 260k/512k (51%)');
     assert.deepEqual(model.metaNotes, [
       'Nominal 1M',
       'Provider in: 260k',
+      'Local est.: 256k',
       'Truncation: max-token-limit',
       'Compacted ×2 (320k -> 34k)',
     ]);
     assert.equal(model.rows.length, 7);
+    assert.equal(model.rows.find((r) => r.key === 'free')?.tokens, 252_000);
     assert.equal(model.rows.find((r) => r.key === 'skills')?.shareText, '0.4%');
     assert.equal(model.roles.length, 2);
+  });
+
+  void it('emits non-zero extended Context Breakdown rows in presentation model and Markdown while omitting zero ones', () => {
+    const tel = {
+      genCount: 1,
+      tps: 90,
+      ttft: 1.5,
+      cachePct: 99,
+      ctxUsed: 410_305,
+      ctxMax: 512_000,
+      contextBreakdown: {
+        system: 3_310,
+        rules: 5_424,
+        skills: 4_918,
+        subagents: 689,
+        tools: 11_136,
+        mcp: 140,
+        workflows: 0,
+        plugins: 0,
+        flows: 0,
+        messages: 384_688,
+        free: 101_695,
+        used: 410_305,
+        budget: 512_000,
+        compacted: false,
+        estimatedMessages: false,
+      },
+    };
+    const model = buildContextSectionModel(tel, 1_048_576);
+    assert.ok(model !== null);
+    assert.equal(model.rows.find((r) => r.key === 'subagents')?.tokens, 689);
+    assert.equal(
+      model.rows.find((r) => r.key === 'workflows'),
+      undefined,
+    );
+
+    const md = renderSnapshotMarkdownWithDigest({
+      convId: 'subagent-bd-1',
+      data: { conversation_id: 'subagent-bd-1', cwd: '/ws', context_window: { context_window_size: 1_048_576 } },
+      activity: null,
+      agentsSummary: null,
+      telemetry: tel,
+    }).markdown;
+    assert.ok(md.includes('| Subagents | 689 | 0.1% |'), md);
+    assert.equal(md.includes('| Workflows |'), false);
   });
 
   void it('formats canonical subagent telemetry, aggregate rollups, and section headings', () => {
@@ -143,5 +191,42 @@ void describe('shared Activity Snapshot presentation model and digest seam', () 
       ],
     });
     assert.notEqual(r3.contentDigest, r2.contentDigest, 'subagent telemetry change must invalidate contentDigest');
+  });
+
+  void it('renders every registered FIXED_CONTEXT_BREAKDOWN_SPECS category when non-zero', () => {
+    const breakdown = {
+      system: 1_000,
+      rules: 1_000,
+      skills: 1_000,
+      subagents: 1_000,
+      tools: 1_000,
+      mcp: 1_000,
+      workflows: 1_000,
+      plugins: 1_000,
+      flows: 1_000,
+      messages: 10_000,
+      free: 493_000,
+      budget: 512_000,
+      used: 19_000,
+      compacted: false,
+      estimatedMessages: false,
+    };
+    const model = buildContextSectionModel({
+      genCount: 1,
+      tps: null,
+      ttft: null,
+      cachePct: null,
+      ctxUsed: 19_000,
+      ctxMax: 512_000,
+      contextBreakdown: breakdown,
+    });
+    assert.ok(model !== null);
+    for (const spec of FIXED_CONTEXT_BREAKDOWN_SPECS) {
+      assert.equal(
+        model.rows.find((r) => r.key === spec.key)?.label,
+        spec.label,
+        `missing rendered row for category ${spec.key}`,
+      );
+    }
   });
 });

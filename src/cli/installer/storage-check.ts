@@ -131,13 +131,8 @@ function readSummaryDbRoleSplit(
     return { mainDbCount: 0, subagentDbCount: 0, truncated: true };
   }
   const walSt = lstatIfPresentSync(`${summaryPath}-wal`);
-  if (
-    walSt !== null &&
-    !walSt.isSymbolicLink() &&
-    walSt.isFile() &&
-    walSt.size > 0 &&
-    st.size + walSt.size > MAX_SUMMARY_WAL_COPY_BYTES
-  ) {
+  const walBytes = walSt !== null && !walSt.isSymbolicLink() && walSt.isFile() && walSt.size > 0 ? walSt.size : 0;
+  if (st.size + walBytes > MAX_SUMMARY_WAL_COPY_BYTES) {
     return { mainDbCount: 0, subagentDbCount: 0, truncated: true };
   }
   const ids = [...discoveredDbIds];

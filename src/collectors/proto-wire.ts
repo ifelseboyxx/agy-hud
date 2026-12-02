@@ -11,8 +11,12 @@ export interface ContextBreakdownCounts {
   system: number;
   rules: number;
   skills: number;
+  subagents?: number;
   tools: number;
   mcp: number;
+  workflows?: number;
+  plugins?: number;
+  flows?: number;
   messages: number;
 }
 

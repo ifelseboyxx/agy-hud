@@ -64,7 +64,7 @@ function buildGenBlob(opts: {
   retries?: number;
   retryErr?: string;
   stepIdx?: number;
-  breakdown?: { sys: number; rules: number; skills: number; tools: number; mcp: number; msgs: number };
+  breakdown?: ReadonlyArray<readonly [string, number, number]>;
 }): Uint8Array {
   const enc = new TextEncoder();
   const usage = [
@@ -74,22 +74,17 @@ function buildGenBlob(opts: {
     ...encodeFieldVarint(9, opts.thinkTok),
     ...encodeFieldVarint(10, Math.max(0, opts.outTok - opts.thinkTok)),
   ];
-  const bd = opts.breakdown;
-  const encodeTokenGroup = (name: string, tokens: number): number[] =>
-    encodeFieldBytes(1, [...encodeFieldBytes(1, [...enc.encode(name)]), ...encodeFieldVarint(4, tokens)]);
+  const bdBytes = (opts.breakdown ?? []).flatMap(([name, tokens, type]) =>
+    encodeFieldBytes(1, [
+      ...encodeFieldBytes(1, [...enc.encode(name)]),
+      ...encodeFieldVarint(2, type),
+      ...encodeFieldVarint(4, tokens),
+    ]),
+  );
   const ctxMsg = [
     ...encodeFieldVarint(1, opts.ctxUsed),
     ...encodeFieldVarint(4, opts.ctxMax),
-    ...(bd
-      ? encodeFieldBytes(3, [
-          ...encodeTokenGroup('System Prompt', bd.sys),
-          ...encodeTokenGroup('Rules', bd.rules),
-          ...encodeTokenGroup('Skills', bd.skills),
-          ...encodeTokenGroup('Tools', bd.tools),
-          ...encodeTokenGroup('Mcp Tools', bd.mcp),
-          ...encodeTokenGroup('Chat Messages', bd.msgs),
-        ])
-      : []),
+    ...(bdBytes.length > 0 ? encodeFieldBytes(3, bdBytes) : []),
   ];
   const chatStart = encodeFieldBytes(10, ctxMsg);
   const chatModel = [
@@ -157,7 +152,15 @@ void describe('3-surface powertools parity and read-only WAL contract', () => {
           retries: 1,
           retryErr: 'HTTP 429 rate limit exceeded',
           stepIdx: 1,
-          breakdown: { sys: 10_000, rules: 5_000, skills: 3_000, tools: 8_000, mcp: 4_000, msgs: 226_000 },
+          breakdown: [
+            ['System Prompt', 9_311, 1],
+            ['Rules', 5_000, 3],
+            ['Skills', 3_000, 5],
+            ['Subagents', 689, 6],
+            ['Tools', 8_000, 2],
+            ['Mcp Tools', 4_000, 4],
+            ['Chat Messages', 226_000, 7],
+          ],
         }),
       );
       const insStep = parentDb.prepare(
@@ -264,6 +267,7 @@ void describe('3-surface powertools parity and read-only WAL contract', () => {
     assert.ok(markdown.includes('- **Diagnostics**: Retries ×1'));
     assert.ok(markdown.includes('## Context'));
     assert.ok(markdown.includes('Nominal 1M'));
+    assert.ok(markdown.includes('| Subagents | 689 | 0.1% |'));
     assert.ok(markdown.includes('Time 5s model / 12s tool'));
     assert.ok(markdown.includes('~0%'));
     assert.ok(markdown.includes('%23id/page.tsx#L12'), `expected safe percent-encoded link in Markdown:\n${markdown}`);
@@ -290,6 +294,7 @@ void describe('3-surface powertools parity and read-only WAL contract', () => {
     ) as ActivitySnapshot;
     assert.equal(cliJson.turnPhase, 'approval');
     assert.equal(cliJson.telemetry.ctxMax, 512_000);
+    assert.equal(cliJson.telemetry.contextBreakdown?.subagents, 689);
     assert.equal(cliJson.telemetry.modelTimeSec, 5);
     assert.equal(cliJson.telemetry.toolTimeSec, 12);
     assert.equal(cliJson.subagentRollup?.measuredCount, 1);
@@ -306,6 +311,7 @@ void describe('3-surface powertools parity and read-only WAL contract', () => {
     assert.ok(cliText.includes('Phase: approval'));
     assert.ok(cliText.includes('Diagnostics: Retries ×1'));
     assert.ok(cliText.includes('Context · 256k/512k'));
+    assert.ok(cliText.includes('Subagents  689      0.1%'));
     assert.ok(cliText.includes('Subagent Rollup: 1/1 measured'));
 
     const popupContextFrame = stripAnsi(
