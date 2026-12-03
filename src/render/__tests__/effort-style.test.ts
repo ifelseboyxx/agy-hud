@@ -268,7 +268,7 @@ void describe('model peak effort micro-glow badges and tiered shimmer', () => {
     assert.notEqual(active0, active1);
   });
 
-  void it('sweeps active sheen with breathing bg lift, seamless rest beat, and ignition boost pulse', () => {
+  void it('sweeps active sheen with breathing bg lift and seamless rest beat', () => {
     for (const [model, effort, glyph] of [
       ['G4 Hydrogen', 'xhigh', '✦'],
       ['G4 Carbon', 'high', '●'],
@@ -284,25 +284,6 @@ void describe('model peak effort micro-glow badges and tiered shimmer', () => {
       const idle1 = formatModelSegment(model, effort, { colorLevel: 'truecolor', active: false, nowSec: 0.9 });
       assert.equal(idle0, idle1, `${model} ${effort} must freeze when idle`);
     }
-
-    // Ignition pulse brightens pill core, brackets, and model name even while idle
-    const idleCalm = formatModelSegment('G4 Neon', 'xhigh', {
-      colorLevel: 'truecolor',
-      active: false,
-      nowSec: 10,
-      ignitionPulse: null,
-    });
-    const idleBoosted = formatModelSegment('G4 Neon', 'xhigh', {
-      colorLevel: 'truecolor',
-      active: false,
-      nowSec: 10,
-      ignitionPulse: { tier: 'ultra', flash: 1, glow: 1 },
-    });
-    assert.notEqual(idleCalm, idleBoosted);
-    assert.equal(stripAnsi(idleCalm), stripAnsi(idleBoosted));
-    assert.ok(idleBoosted.includes('\x1b[48;2;108;52;168m'), 'full pulse lifts aurora pill core bg to ignition peak');
-    assert.ok(idleBoosted.includes('\x1b[48;2;97;47;152m'), 'outer pill cells taper softly for radial core glow');
-    assert.ok(idleBoosted.includes('\x1b[38;2;244;224;255m]'), 'right bracket next to pill catches peak highlight');
 
     // ANSI16 sweep lights at least one character on every active sweep frame
     for (let frame = 0; frame < 5; frame += 1) {

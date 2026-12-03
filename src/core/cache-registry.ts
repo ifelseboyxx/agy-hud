@@ -12,7 +12,8 @@ export const MCP_CONFIG_LOCK_FILE: string = '.agy-hud-mcp.lock';
 export const SHIM_BIN_LOCK_FILE: string = '.agy-hud-shim.lock';
 const TARGET_FALLBACK_LOCK_FILE = '.agy-hud-target.lock';
 
-// Includes legacy `activity_snapshot` so pre-v6 dual-cache files remain eligible for TTL sweep and unwire cleanup.
+// Includes legacy `activity_snapshot` (pre-v6 dual-cache) and `ignition` (v0.1.3, removed after v0.1.3; retain until v0.2.0)
+// so upgraded users' existing cache and `.tmp` files remain eligible for TTL sweep, doctor accounting, and unwire cleanup.
 const SCOPED_CACHE_KINDS = [
   'snapshot',
   'activity',
@@ -77,14 +78,6 @@ export function gitCacheFileName(hash: string): string {
   return `agy_hud_git_${hash}.json`;
 }
 
-export function ignitionStateFileName(safeKey: string): string {
-  return `agy_hud_ignition_${safeKey}.json`;
-}
-
-export function ignitionLockFileName(safeConvId: string): string {
-  return `.agy_hud_ignition_${safeConvId}.lock`;
-}
-
 export function targetLockFileName(baseName: string): string {
   return baseName.length > 0 ? `.${baseName}.agy-hud.lock` : TARGET_FALLBACK_LOCK_FILE;
 }
@@ -97,6 +90,5 @@ export function getExcludedConvCacheNames(safeConvId: string): ReadonlySet<strin
     `agy_hud_activity_snapshot_${safeConvId}.json`,
     telemetryCacheFileName(safeConvId),
     subagentsCacheFileName(safeConvId),
-    ignitionStateFileName(safeConvId),
   ]);
 }

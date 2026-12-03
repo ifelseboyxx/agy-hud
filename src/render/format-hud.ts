@@ -1,12 +1,10 @@
 import { resolveEffectiveContextUsed } from '../core/context-breakdown.ts';
 import { isFiniteNum } from '../core/guards.ts';
 import { resolveEffectiveHudConfig } from '../core/hud-config.ts';
-import type { ModelEffortStyle } from '../core/model-names.ts';
 import type {
   AgentsSummary,
   CliSettings,
   HudConfig,
-  HudIgnitionFrame,
   HudLineId,
   SessionTelemetry,
   StatusLineData,
@@ -15,7 +13,6 @@ import type {
 } from '../types.ts';
 import { formatTodosLine } from './activity-lines.ts';
 import { DEFAULT_TERM_WIDTH } from './ansi.ts';
-import { resolveEffortIgnitionPulse } from './effort-ignition.ts';
 import { type ColorLevel, detectColorLevel } from './effort-style.ts';
 import {
   type HudModuleRenderContext,
@@ -37,8 +34,6 @@ export interface FormatHudLinesInput {
   readonly nowSec: number;
   readonly colorLevel?: ColorLevel;
   readonly env?: NodeJS.ProcessEnv;
-  readonly ignition?: HudIgnitionFrame | null;
-  readonly modelStyle?: ModelEffortStyle;
   readonly modeOptions: ModeLineOptions;
   readonly identityOptions: IdentityLineOptions;
   readonly activityLineOptions?: ActivityLineFormatOptions;
@@ -83,7 +78,6 @@ export function formatHudLines(input: FormatHudLinesInput): string[] {
   const hasTodosLine = enabledLines.has('todos') && formatTodosLine(input.todos).length > 0;
 
   const colorLevel = input.colorLevel ?? detectColorLevel(input.env ?? process.env);
-  const ignitionPulse = colorLevel === 'truecolor' ? resolveEffortIgnitionPulse(input.ignition) : null;
 
   const ctx: HudModuleRenderContext = {
     data: effectiveData,
@@ -98,8 +92,6 @@ export function formatHudLines(input: FormatHudLinesInput): string[] {
     termWidth,
     nowSec: input.nowSec,
     colorLevel,
-    ignitionPulse,
-    modelStyle: input.modelStyle,
     modeOptions: input.modeOptions,
     identityOptions: input.identityOptions,
     activityLineOptions: input.activityLineOptions,

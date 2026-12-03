@@ -48,6 +48,7 @@ void describe('snapshot-envelope temp cleanup, rollback exemption, and size budg
       'agy_hud_snapshot_dead.json.tmp.1234.1700000000000.0123456789abcdef',
       'agy_hud_snapshot_dead.md.tmp.1234.1700000000000.0123456789abcdef',
       'agy_hud_telemetry_dead.json.tmp.1234.1700000000000.fedcba9876543210',
+      'agy_hud_ignition_dead.json.tmp.1234.1700000000000.abcdef0123456789',
       'agy_hud_proc.json.tmp.1234.1700000000000.0011223344556677',
       'agy_hud_sessions.json.tmp.1234.1700000000000.8899aabbccddeeff',
       'agy-hud-statusline-backup.json.tmp.1234.1700000000000.1122334455667788',

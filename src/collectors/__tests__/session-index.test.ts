@@ -175,6 +175,73 @@ void describe('session-index envelopes and read-only telemetry', () => {
     assert.equal(existsSync(otherFile), true);
   });
 
+  void it('reclaims expired legacy ignition caches even for the active conversation while preserving active snapshot files', () => {
+    const cacheDir = path.join(cliHome, 'cache');
+    mkdirSync(cacheDir, { recursive: true });
+    const nowMs = 1_700_000_000_000;
+    const oldSec = (nowMs - 8 * 86_400_000) / 1000;
+    const freshSec = (nowMs - 2 * 86_400_000) / 1000;
+
+    const activeSnapshot = path.join(cacheDir, 'agy_hud_snapshot_active-1.json');
+    const activeLegacyIgnition = path.join(cacheDir, 'agy_hud_ignition_active-1.json');
+    const oldLegacyIgnition = path.join(cacheDir, 'agy_hud_ignition_old-1.json');
+    const freshLegacyIgnition = path.join(cacheDir, 'agy_hud_ignition_fresh-1.json');
+
+    for (const f of [activeSnapshot, activeLegacyIgnition, oldLegacyIgnition, freshLegacyIgnition]) {
+      writeFileSync(f, '{}', 'utf8');
+    }
+    for (const f of [activeSnapshot, activeLegacyIgnition, oldLegacyIgnition]) {
+      utimesSync(f, oldSec, oldSec);
+    }
+    utimesSync(freshLegacyIgnition, freshSec, freshSec);
+
+    const removed = sweepStaleSnapshotFiles(cliHome, nowMs, 'active-1');
+    assert.equal(removed, 2);
+    assert.equal(existsSync(activeSnapshot), true, 'positive control: active session snapshot remains protected');
+    assert.equal(existsSync(activeLegacyIgnition), false);
+    assert.equal(existsSync(oldLegacyIgnition), false);
+    assert.equal(existsSync(freshLegacyIgnition), true);
+  });
+
+  void it('renders active-turn effort switches without writing ignition cache or lock files', () => {
+    const baseData: StatusLineData = {
+      conversation_id: 'effort-switch-conv',
+      agent_state: 'working',
+      terminal_width: 120,
+    };
+    const sharedOptions = {
+      hudConfig: { preset: 'minimal' as const },
+      cliSettings: {},
+      telemetry: { genCount: 0, tps: null, ttft: null, cachePct: null, ctxUsed: null, ctxMax: null },
+      gitInfo: { branch: 'main', dirty: false },
+      elapsedSeconds: 12,
+      agyPid: null,
+      env: { COLORTERM: 'truecolor' },
+    };
+
+    renderHudLines(
+      cliHome,
+      { ...baseData, model: { display_name: 'Gemini 4 Neon', effort: 'high' } },
+      { ...sharedOptions, nowSec: 100 },
+    );
+    const switchedLines = renderHudLines(
+      cliHome,
+      { ...baseData, model: { display_name: 'Gemini 4 Neon', effort: 'xhigh' } },
+      { ...sharedOptions, nowSec: 100.3 },
+    );
+
+    assert.ok(switchedLines.length > 0);
+    const cacheEntries = readdirSync(path.join(cliHome, 'cache'));
+    assert.ok(
+      cacheEntries.includes('agy_hud_snapshot_effort-switch-conv.json'),
+      'positive control: session snapshot cache directory is active',
+    );
+    const ignitionEntries = cacheEntries.filter(
+      (name) => name.startsWith('agy_hud_ignition_') || name.startsWith('.agy_hud_ignition_'),
+    );
+    assert.deepEqual(ignitionEntries, []);
+  });
+
   void it('skips rewriting snapshot envelope when semantic payload is unchanged within heartbeat window', () => {
     const convId = 'throttle-env-1234';
     const data: StatusLineData = {

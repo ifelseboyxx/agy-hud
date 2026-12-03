@@ -179,7 +179,7 @@ export function resolveEffortPartPeakTier(effortPart: string, isPeak: boolean): 
   return isPeak ? 'peak' : 'none';
 }
 
-export function getHighestEffortPeakTier(partTiers: readonly EffortPeakTier[]): EffortPeakTier {
+function getHighestEffortPeakTier(partTiers: readonly EffortPeakTier[]): EffortPeakTier {
   if (partTiers.includes('ultra')) return 'ultra';
   return partTiers.includes('peak') ? 'peak' : 'none';
 }
@@ -226,12 +226,6 @@ export interface ResolvedModelDisplay {
   name: string;
   effort: string;
   peakFlags?: readonly boolean[];
-  effortRoles?: readonly ModelEffortRole[];
-}
-
-interface ModelEffortRole {
-  readonly name: string;
-  readonly partIndex: number | null;
 }
 
 export interface ModelEffortStyle {
@@ -240,7 +234,6 @@ export interface ModelEffortStyle {
   readonly parts: readonly string[];
   readonly partTiers: readonly EffortPeakTier[];
   readonly peakTier: EffortPeakTier;
-  readonly roles: readonly ModelEffortRole[];
 }
 
 export function resolveModelEffortStyle(model: ResolvedModelDisplay): ModelEffortStyle {
@@ -249,14 +242,7 @@ export function resolveModelEffortStyle(model: ResolvedModelDisplay): ModelEffor
   const parts = effort.length > 0 ? effort.split('/') : [];
   const peakFlags = model.peakFlags?.length === parts.length ? model.peakFlags : resolveEffortPeakFlags(name, parts);
   const partTiers = parts.map((part, index) => resolveEffortPartPeakTier(part, peakFlags[index] === true));
-  const roleNames = resolveModelRoleNames(name);
-  const roles =
-    model.effortRoles ??
-    Array.from({ length: Math.max(parts.length, roleNames.length) }, (_, index) => ({
-      name: roleNames[index] ?? roleNames[0] ?? name,
-      partIndex: parts.length === 1 ? 0 : index < parts.length ? index : null,
-    }));
-  return { name, effort, parts, partTiers, peakTier: getHighestEffortPeakTier(partTiers), roles };
+  return { name, effort, parts, partTiers, peakTier: getHighestEffortPeakTier(partTiers) };
 }
 
 function shortenOrchRole(rawRole: unknown): readonly [string, string] {
@@ -322,10 +308,6 @@ export function resolveOrchestratorDisplay(
     name,
     effort,
     ...(peakFlags === undefined ? {} : { peakFlags }),
-    effortRoles: [
-      { name: plannerName, partIndex: hasPlanner ? 0 : null },
-      { name: executorName, partIndex: hasExecutor ? (split ? 1 : 0) : null },
-    ],
   };
 }
 
