@@ -1,5 +1,5 @@
 import { isFiniteNum, nonEmptyStr } from '../core/guards.ts';
-import { parseModelAndEffort } from '../core/model-names.ts';
+import { type ModelEffortStyle, parseModelAndEffort, resolveModelEffortStyle } from '../core/model-names.ts';
 import { sanitizeTerminalLabel, sanitizeTerminalText } from '../core/terminal-text.ts';
 import type {
   AgentsSummary,
@@ -30,6 +30,7 @@ import {
   visibleLen,
 } from './ansi.ts';
 import { formatCostSegment } from './cost.ts';
+import { type EffortIgnitionPulse, formatIgnitedIdentitySeparator } from './effort-ignition.ts';
 import { type ColorLevel, detectColorLevel, formatModelSegment, isActiveShimmerState } from './effort-style.ts';
 import { formatGitSegment } from './git-render.ts';
 import { type ActivityLineFormatOptions, resolveLineBudget } from './pack-line.ts';
@@ -71,6 +72,8 @@ export interface HudModuleRenderContext {
   termWidth: number;
   nowSec: number;
   colorLevel?: ColorLevel;
+  ignitionPulse?: EffortIgnitionPulse | null;
+  modelStyle?: ModelEffortStyle;
   modeOptions?: ModeLineOptions;
   identityOptions?: IdentityLineOptions;
   activityLineOptions?: ActivityLineFormatOptions;
@@ -148,7 +151,9 @@ export function buildModeLine(data: StatusLineData, cliSettings: CliSettings = {
 
 function buildIdentityLine(ctx: HudModuleRenderContext): string {
   const { data, config, telemetry, cliSettings, agentsSummary, hasTodosLine, identityOptions: options } = ctx;
+  const colorLevel = ctx.colorLevel ?? detectColorLevel(process.env);
   const sep = ` ${GRAY}│${RESET} `;
+  let activeModelPulse: EffortIgnitionPulse | null = null;
   const parts: string[] = [];
   const termWidth =
     isFiniteNum(ctx.termWidth) && ctx.termWidth > 0
@@ -159,19 +164,27 @@ function buildIdentityLine(ctx: HudModuleRenderContext): string {
   const budget = resolveLineBudget(termWidth);
 
   if (config.segments.model) {
-    const parsedModel = parseModelAndEffort(data, cliSettings);
-    const modelName = sanitizeTerminalLabel(parsedModel.name);
-    const effort = sanitizeTerminalLabel(parsedModel.effort);
-    const colorLevel = ctx.colorLevel ?? detectColorLevel(process.env);
+    const style = ctx.modelStyle ?? resolveModelEffortStyle(parseModelAndEffort(data, cliSettings));
+    if (style.peakTier !== 'none') {
+      activeModelPulse = ctx.ignitionPulse ?? null;
+    }
     parts.push(
-      formatModelSegment(modelName, effort, {
+      formatModelSegment(style, {
         colorLevel,
         active: isActiveShimmerState(data.agent_state),
         nowSec: ctx.nowSec,
-        peakFlags: parsedModel.peakFlags,
+        ignitionPulse: activeModelPulse,
       }),
     );
   }
+
+  const firstSep = formatIgnitedIdentitySeparator(activeModelPulse, colorLevel);
+  const joinIdentityParts = (items: readonly string[]): string => {
+    if (items.length <= 1) {
+      return items[0] ?? '';
+    }
+    return `${items[0]}${firstSep}${items.slice(1).join(sep)}`;
+  };
 
   if (config.segments.git) {
     const resolvedGitInfo: GitStatusInfo | undefined =
@@ -212,7 +225,7 @@ function buildIdentityLine(ctx: HudModuleRenderContext): string {
   if (!config.lines.includes('usage')) {
     const tryAppendTail = (token: string): void => {
       if (token.length === 0) return;
-      const candidate = ` ${[...parts, token].join(sep)}`;
+      const candidate = ` ${joinIdentityParts([...parts, token])}`;
       if (visibleLen(candidate) <= budget) {
         parts.push(token);
       }
@@ -240,7 +253,7 @@ function buildIdentityLine(ctx: HudModuleRenderContext): string {
     return '';
   }
 
-  const baseLine = ` ${parts.join(sep)}`;
+  const baseLine = ` ${joinIdentityParts(parts)}`;
   return config.segments.perf ? fitPerfCapsule(baseLine, telemetry, termWidth) : baseLine;
 }
 

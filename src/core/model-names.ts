@@ -1,5 +1,6 @@
 import type { CliSettings, StatusLineData } from '../types.ts';
 import { isPlainObject, nonEmptyStr } from './guards.ts';
+import { sanitizeTerminalLabel } from './terminal-text.ts';
 
 const VERIFIED_MODEL_BY_ENUM: Readonly<Record<number, string>> = {
   1026: 'Claude Opus 4.6 (Thinking)',
@@ -168,16 +169,34 @@ export function isPeakEffortForModel(modelNameOrId: string, effort: string): boo
   return rank >= (EFFORT_TIER_RANK[peak] ?? 4);
 }
 
+export type EffortPeakTier = 'none' | 'peak' | 'ultra';
+
+export function resolveEffortPartPeakTier(effortPart: string, isPeak: boolean): EffortPeakTier {
+  const tier = effortPart.trim().toLowerCase();
+  if (tier === 'xhigh' || tier === 'max') {
+    return 'ultra';
+  }
+  return isPeak ? 'peak' : 'none';
+}
+
+export function getHighestEffortPeakTier(partTiers: readonly EffortPeakTier[]): EffortPeakTier {
+  if (partTiers.includes('ultra')) return 'ultra';
+  return partTiers.includes('peak') ? 'peak' : 'none';
+}
+
+function resolveModelRoleNames(modelName: string): string[] {
+  const orchMatch = ORCHESTRATOR_PAREN_RE.exec(modelName.trim());
+  return orchMatch?.[1] === undefined
+    ? [modelName]
+    : orchMatch[1]
+        .split('/')
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+}
+
 export function resolveEffortPeakFlags(modelName: string, effortParts: readonly string[]): boolean[] {
   if (effortParts.length === 0) return [];
-  const orchMatch = ORCHESTRATOR_PAREN_RE.exec(modelName.trim());
-  const roleNames =
-    orchMatch?.[1] !== undefined
-      ? orchMatch[1]
-          .split('/')
-          .map((part) => part.trim())
-          .filter((part) => part.length > 0)
-      : [modelName];
+  const roleNames = resolveModelRoleNames(modelName);
 
   if (effortParts.length === 1) {
     const tier = effortParts[0] ?? '';
@@ -207,6 +226,37 @@ export interface ResolvedModelDisplay {
   name: string;
   effort: string;
   peakFlags?: readonly boolean[];
+  effortRoles?: readonly ModelEffortRole[];
+}
+
+interface ModelEffortRole {
+  readonly name: string;
+  readonly partIndex: number | null;
+}
+
+export interface ModelEffortStyle {
+  readonly name: string;
+  readonly effort: string;
+  readonly parts: readonly string[];
+  readonly partTiers: readonly EffortPeakTier[];
+  readonly peakTier: EffortPeakTier;
+  readonly roles: readonly ModelEffortRole[];
+}
+
+export function resolveModelEffortStyle(model: ResolvedModelDisplay): ModelEffortStyle {
+  const name = sanitizeTerminalLabel(model.name);
+  const effort = sanitizeTerminalLabel(model.effort).toLowerCase();
+  const parts = effort.length > 0 ? effort.split('/') : [];
+  const peakFlags = model.peakFlags?.length === parts.length ? model.peakFlags : resolveEffortPeakFlags(name, parts);
+  const partTiers = parts.map((part, index) => resolveEffortPartPeakTier(part, peakFlags[index] === true));
+  const roleNames = resolveModelRoleNames(name);
+  const roles =
+    model.effortRoles ??
+    Array.from({ length: Math.max(parts.length, roleNames.length) }, (_, index) => ({
+      name: roleNames[index] ?? roleNames[0] ?? name,
+      partIndex: parts.length === 1 ? 0 : index < parts.length ? index : null,
+    }));
+  return { name, effort, parts, partTiers, peakTier: getHighestEffortPeakTier(partTiers), roles };
 }
 
 function shortenOrchRole(rawRole: unknown): readonly [string, string] {
@@ -257,26 +307,26 @@ export function resolveOrchestratorDisplay(
     };
   }
 
-  const roleEffortPairs: Array<{ readonly role: string; readonly eff: string }> = [];
-  if (plannerEff.length > 0) roleEffortPairs.push({ role: plannerName || name, eff: plannerEff });
-  if (executorEff.length > 0) roleEffortPairs.push({ role: executorName || name, eff: executorEff });
-  if (roleEffortPairs.length === 0) return { name, effort: '' };
-
-  if (roleEffortPairs.length === 2) {
-    const first = roleEffortPairs[0]!;
-    const second = roleEffortPairs[1]!;
-    const firstPeak = isPeakEffortForModel(first.role, first.eff);
-    const secondPeak = isPeakEffortForModel(second.role, second.eff);
-    // Only fold identical effort strings when both roles share the same peak status (e.g. Carbon/Argon high -> high,
-    // while Neon high / Carbon high keeps high/high so Carbon's peak thinking stays highlighted).
-    if (first.eff === second.eff && firstPeak === secondPeak) {
-      return { name, effort: first.eff, peakFlags: [firstPeak] };
-    }
-    return { name, effort: `${first.eff}/${second.eff}`, peakFlags: [firstPeak, secondPeak] };
-  }
-
-  const only = roleEffortPairs[0]!;
-  return { name, effort: only.eff, peakFlags: [isPeakEffortForModel(only.role, only.eff)] };
+  const plannerPeak = isPeakEffortForModel(nonEmptyStr(plannerName) ?? name, plannerEff);
+  const executorPeak = isPeakEffortForModel(nonEmptyStr(executorName) ?? name, executorEff);
+  const hasPlanner = plannerEff.length > 0;
+  const hasExecutor = executorEff.length > 0;
+  const split = hasPlanner && hasExecutor && (plannerEff !== executorEff || plannerPeak !== executorPeak);
+  const effort = split ? `${plannerEff}/${executorEff}` : hasPlanner ? plannerEff : executorEff;
+  const peakFlags = split
+    ? [plannerPeak, executorPeak]
+    : effort.length > 0
+      ? [hasPlanner ? plannerPeak : executorPeak]
+      : undefined;
+  return {
+    name,
+    effort,
+    ...(peakFlags === undefined ? {} : { peakFlags }),
+    effortRoles: [
+      { name: plannerName, partIndex: hasPlanner ? 0 : null },
+      { name: executorName, partIndex: hasExecutor ? (split ? 1 : 0) : null },
+    ],
+  };
 }
 
 function extractEffortFromModelId(rawId: string): string {

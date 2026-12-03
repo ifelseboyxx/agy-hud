@@ -21,6 +21,7 @@ const SCOPED_CACHE_KINDS = [
   'subagents',
   'pid',
   'git',
+  'ignition',
 ] as const;
 
 const SCOPED_CACHE_BODY = `agy_hud_(?:${SCOPED_CACHE_KINDS.join('|')})_.+\\.(?:json|md)`;
@@ -76,6 +77,14 @@ export function gitCacheFileName(hash: string): string {
   return `agy_hud_git_${hash}.json`;
 }
 
+export function ignitionStateFileName(safeKey: string): string {
+  return `agy_hud_ignition_${safeKey}.json`;
+}
+
+export function ignitionLockFileName(safeConvId: string): string {
+  return `.agy_hud_ignition_${safeConvId}.lock`;
+}
+
 export function targetLockFileName(baseName: string): string {
   return baseName.length > 0 ? `.${baseName}.agy-hud.lock` : TARGET_FALLBACK_LOCK_FILE;
 }
@@ -88,5 +97,6 @@ export function getExcludedConvCacheNames(safeConvId: string): ReadonlySet<strin
     `agy_hud_activity_snapshot_${safeConvId}.json`,
     telemetryCacheFileName(safeConvId),
     subagentsCacheFileName(safeConvId),
+    ignitionStateFileName(safeConvId),
   ]);
 }

@@ -1,5 +1,6 @@
 import { loadTodos, loadTranscriptActivity, resolveTranscriptPath } from './collectors/activity.ts';
 import { collectAgentsSummary } from './collectors/agents.ts';
+import { resolveEffortIgnitionFrame } from './collectors/effort-ignition-state.ts';
 import { detectGitStatus } from './collectors/git.ts';
 import { detectAgyFlags, detectAgyProcess } from './collectors/proc.ts';
 import { getSessionElapsedSeconds, readCliSettings, readHudConfig } from './collectors/settings.ts';
@@ -15,6 +16,7 @@ import {
   PRESET_TEMPLATES,
   resolveEffectiveHudConfig,
 } from './core/hud-config.ts';
+import { parseModelAndEffort, resolveModelEffortStyle } from './core/model-names.ts';
 import { resolveConversationId } from './core/safe-path.ts';
 import {
   materializeSnapshotMarkdownIfNeeded,
@@ -22,6 +24,7 @@ import {
   type TranscriptStatFingerprint,
 } from './hud-snapshot-publish.ts';
 import { DEFAULT_TERM_WIDTH } from './render/ansi.ts';
+import { detectColorLevel, isActiveShimmerState } from './render/effort-style.ts';
 import { formatHudLines, normalizeEffectiveStatusData } from './render/format-hud.ts';
 import { hasAnyActivityLine } from './render/modules.ts';
 import {
@@ -135,6 +138,30 @@ export function runHudRender(cliHome: string, data: StatusLineData, options?: Re
   const cliSettings =
     options?.cliSettings !== undefined ? options.cliSettings : needCliSettings ? readCliSettings(cliHome) : {};
 
+  const env = options?.env ?? process.env;
+  const colorLevel = detectColorLevel(env);
+  const modelStyle =
+    hasIdentity && config.segments.model ? resolveModelEffortStyle(parseModelAndEffort(data, cliSettings)) : undefined;
+  const canShowIgnition = colorLevel === 'truecolor' && modelStyle !== undefined;
+  const activeTurn = isActiveShimmerState(data.agent_state);
+  const model = data.model;
+  const modelPresent =
+    nonEmptyStr(model?.display_name) !== undefined ||
+    nonEmptyStr(model?.id) !== undefined ||
+    nonEmptyStr(model?.effort) !== undefined;
+  const ignition =
+    options?.ignition !== undefined
+      ? canShowIgnition && activeTurn
+        ? options.ignition
+        : null
+      : convId !== null
+        ? resolveEffortIgnitionFrame(cliHome, convId, {
+            modelStyle: canShowIgnition ? (modelPresent ? modelStyle : undefined) : null,
+            activeTurn,
+            nowMs,
+          })
+        : null;
+
   const telemetry =
     options?.telemetry !== undefined
       ? options.telemetry
@@ -171,7 +198,6 @@ export function runHudRender(cliHome: string, data: StatusLineData, options?: Re
         ? (collectors?.loadTodos ?? loadTodos)(cliHome, effectiveData)
         : null;
 
-  const env = options?.env ?? process.env;
   const osc8Target =
     convId !== null && canEmitOsc8Links(config, convId, env) ? resolveSnapshotMarkdownUri(cliHome, convId) : null;
   if (enabledLines.has('mode') && (resolvedBypass === undefined || resolvedCliMode === undefined)) {
@@ -221,7 +247,10 @@ export function runHudRender(cliHome: string, data: StatusLineData, options?: Re
       todos,
       termWidth,
       nowSec,
+      colorLevel,
       env,
+      ignition,
+      modelStyle,
       modeOptions: { bypass: resolvedBypass, cliMode: resolvedCliMode },
       identityOptions: {
         gitInfo: gitInfo ?? undefined,

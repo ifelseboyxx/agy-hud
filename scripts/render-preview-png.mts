@@ -147,6 +147,7 @@ function escapeHtml(value: string): string {
 
 function ansiToHtml(input: string): string {
   let color: string | null = null;
+  let background: string | null = null;
   let bold = false;
   let inLink = false;
   let out = '';
@@ -162,13 +163,19 @@ function ansiToHtml(input: string): string {
         const c = codes[i];
         if (c === undefined || c === 0) {
           color = null;
+          background = null;
           bold = false;
         } else if (c === 1) {
           bold = true;
         } else if (c === 22) {
           bold = false;
+        } else if (c === 49) {
+          background = null;
         } else if (c === 38 && codes[i + 1] === 2 && i + 4 < codes.length) {
           color = `rgb(${codes[i + 2]}, ${codes[i + 3]}, ${codes[i + 4]})`;
+          i += 4;
+        } else if (c === 48 && codes[i + 1] === 2 && i + 4 < codes.length) {
+          background = `rgb(${codes[i + 2]}, ${codes[i + 3]}, ${codes[i + 4]})`;
           i += 4;
         } else if (ANSI_PALETTE[c] !== undefined) {
           color = ANSI_PALETTE[c];
@@ -178,6 +185,7 @@ function ansiToHtml(input: string): string {
       const text = escapeHtml(match[3]);
       const styles: string[] = [];
       if (color !== null) styles.push(`color:${color}`);
+      if (background !== null) styles.push(`background:${background}`);
       if (bold) styles.push('font-weight:700');
       if (inLink) {
         styles.push('text-decoration:underline;text-underline-offset:2px;text-decoration-color:rgba(125,133,144,0.7)');
