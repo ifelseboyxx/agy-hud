@@ -340,7 +340,11 @@ void describe('preview screenshot HTML generator', () => {
     assert.ok(html.includes('accept edits on'));
     assert.ok(html.includes('G4 Carbon'));
     assert.ok(html.includes('rgb(188, 136, 58)'), 'amber bracket tone for model-ceiling high');
-    assert.ok(html.includes('background:rgb('), 'renders TrueColor micro-glow badge background');
+    assert.ok(
+      html.includes('color:rgb(255, 208, 102)'),
+      'renders solid TrueColor amber foreground for model-ceiling high',
+    );
+    assert.equal(html.includes('background:rgb('), false, 'does not render background fill behind peak effort');
     assert.ok(html.includes('Context'));
     assert.ok(html.includes('Gemini'));
     assert.ok(html.includes('Claude/GPT'));

@@ -16,7 +16,7 @@ import {
   truncateToWidth,
   YELLOW,
 } from './ansi.ts';
-import { isActiveShimmerState } from './effort-style.ts';
+import { isActiveTurnPhase } from './effort-style.ts';
 import { type ActivityLineFormatOptions, packActivityLine, type PackableLineItem } from './pack-line.ts';
 
 const AGENT_RETENTION_SECONDS = 60;
@@ -61,7 +61,7 @@ export function formatRuntimeBadges(data: StatusLineData, options?: RuntimeBadge
   }
 
   const hostState = normalizeHostAgentState(data.agent_state);
-  const activeTurn = isActiveShimmerState(data.agent_state);
+  const activeTurn = isActiveTurnPhase(data.agent_state);
   if (hostState === 'authenticating') {
     badges.push(`${BRIGHT_RED}! Auth${RESET}`);
   } else if (hostState === 'reviewing' && data.tool_confirmation_pending !== true) {

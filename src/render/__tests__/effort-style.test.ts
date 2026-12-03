@@ -14,7 +14,7 @@ import { stripAnsi, visibleLen } from '../ansi.ts';
 import {
   detectColorLevel,
   formatModelSegment as renderModelSegment,
-  isActiveShimmerState,
+  isActiveTurnPhase,
   type ModelSegmentStyleOptions,
 } from '../effort-style.ts';
 import { renderHudPreviewLines } from '../preview-fixture.ts';
@@ -27,7 +27,29 @@ function formatModelSegment(
   return renderModelSegment(resolveModelEffortStyle({ name, effort, peakFlags }), options);
 }
 
-void describe('model peak effort micro-glow badges and tiered shimmer', () => {
+const ANSI_SGR_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[([0-9;]*)m`, 'g');
+
+function hasAnsiBackgroundEscape(text: string): boolean {
+  ANSI_SGR_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = ANSI_SGR_RE.exec(text)) !== null) {
+    const codes = (match[1] ?? '').split(';').map((part) => Number.parseInt(part, 10));
+    for (let i = 0; i < codes.length; i += 1) {
+      const code = codes[i];
+      if (code === undefined || Number.isNaN(code)) continue;
+      if (code === 38) {
+        i += codes[i + 1] === 2 ? 4 : codes[i + 1] === 5 ? 2 : 0;
+        continue;
+      }
+      if ((code >= 40 && code <= 49) || (code >= 100 && code <= 107)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void describe('model peak effort solid tier colors', () => {
   void it('detects none, ansi16, and truecolor capabilities from terminal environment', () => {
     assert.equal(detectColorLevel({ NO_COLOR: '' }), 'none');
     assert.equal(detectColorLevel({ NO_COLOR: '1', COLORTERM: 'truecolor' }), 'none');
@@ -41,16 +63,16 @@ void describe('model peak effort micro-glow badges and tiered shimmer', () => {
     assert.equal(detectColorLevel({}), 'ansi16');
   });
 
-  void it('enables active sheen strictly for initializing, working, and tool_use states', () => {
-    assert.equal(isActiveShimmerState('initializing'), true);
-    assert.equal(isActiveShimmerState('working'), true);
-    assert.equal(isActiveShimmerState('tool_use'), true);
-    assert.equal(isActiveShimmerState({ state: 'working' }), true);
-    assert.equal(isActiveShimmerState('idle'), false);
-    assert.equal(isActiveShimmerState('error'), false);
-    assert.equal(isActiveShimmerState('reviewing'), false);
-    assert.equal(isActiveShimmerState('authenticating'), false);
-    assert.equal(isActiveShimmerState(undefined), false);
+  void it('identifies active turn phases strictly for initializing, working, and tool_use states', () => {
+    assert.equal(isActiveTurnPhase('initializing'), true);
+    assert.equal(isActiveTurnPhase('working'), true);
+    assert.equal(isActiveTurnPhase('tool_use'), true);
+    assert.equal(isActiveTurnPhase({ state: 'working' }), true);
+    assert.equal(isActiveTurnPhase('idle'), false);
+    assert.equal(isActiveTurnPhase('error'), false);
+    assert.equal(isActiveTurnPhase('reviewing'), false);
+    assert.equal(isActiveTurnPhase('authenticating'), false);
+    assert.equal(isActiveTurnPhase(undefined), false);
   });
 
   void it('identifies peak effort tiers across display names, model ids, placeholders, underscores, and Orchestrator roles', () => {
@@ -153,7 +175,7 @@ void describe('model peak effort micro-glow badges and tiered shimmer', () => {
     assert.deepEqual(orchBothPeak.peakFlags, [true]);
   });
 
-  void it('renders amber micro-glow badge for ceiling high and electric violet aurora badge for xhigh/max', () => {
+  void it('renders solid single-color amber for ceiling high and solid electric violet for xhigh/max', () => {
     const hydrogenExpected: ReadonlyArray<readonly [string, string, boolean]> = [
       ['low', '◔', false],
       ['medium', '◑', false],
@@ -179,7 +201,7 @@ void describe('model peak effort micro-glow badges and tiered shimmer', () => {
       assert.equal(visibleLen(truecolor), visibleLen(plain));
     }
 
-    // Carbon / Argon ceiling `high` gets warm amber micro-glow badge and amber brackets
+    // Carbon / Argon ceiling `high` gets solid warm amber and amber brackets (no per-character gradient)
     const carbonHighPlain = formatModelSegment('G4 Carbon', 'high', { colorLevel: 'none', active: false, nowSec: 100 });
     const carbonHighTrue = formatModelSegment('G4 Carbon', 'high', {
       colorLevel: 'truecolor',
@@ -194,13 +216,10 @@ void describe('model peak effort micro-glow badges and tiered shimmer', () => {
     assert.equal(carbonHighPlain, '[G4 Carbon ● high]');
     assert.equal(stripAnsi(carbonHighTrue), '[G4 Carbon ● high]');
     assert.ok(carbonHighTrue.includes('\x1b[38;2;188;136;58m['), 'warm amber bracket');
-    assert.ok(carbonHighTrue.includes('\x1b[48;2;54;34;14m'), 'warm amber deep micro-glow pill bg');
-    assert.ok(carbonHighTrue.includes('\x1b[1m'), 'bold effort pill text');
-    assert.ok(carbonHighTrue.includes('\x1b[49m'), 'explicit bg reset after pill');
-    assert.equal(carbonHigh16.includes('\x1b[48;2;'), false, 'ansi16 skips 24-bit bg');
-    assert.ok(carbonHigh16.includes('\x1b[1m\x1b[93mhigh'), 'ansi16 uses bold bright yellow');
+    assert.ok(carbonHighTrue.includes('\x1b[1m\x1b[38;2;255;208;102m● high\x1b[0m'), 'solid warm amber effort span');
+    assert.ok(carbonHigh16.includes('\x1b[1m\x1b[93m● high\x1b[0m'), 'ansi16 uses bold bright yellow');
 
-    // Hydrogen `high` stays regular yellow; `xhigh` / `max` promote to Codex Ultra violet-magenta-ice aurora badge
+    // Hydrogen `high` stays regular yellow; `xhigh` / `max` promote to solid electric violet (no multi-color gradient)
     const hydroHighTrue = formatModelSegment('G4 Hydrogen', 'high', {
       colorLevel: 'truecolor',
       active: false,
@@ -223,16 +242,42 @@ void describe('model peak effort micro-glow badges and tiered shimmer', () => {
     });
     assert.ok(hydroHighTrue.includes('\x1b[33mhigh'));
     assert.ok(hydroXhighTrue.includes('\x1b[38;2;148;104;218m['), 'electric violet bracket');
-    assert.ok(hydroXhighTrue.includes('\x1b[48;2;42;22;68m'), 'deep aurora violet pill bg');
-    assert.ok(hydroXhighTrue.includes('\x1b[38;2;186;130;255mx'), 'starts with electric violet');
-    assert.ok(hydroXhighTrue.includes('\x1b[38;2;255;124;222mi'), 'mid-word transitions through neon magenta');
-    assert.ok(hydroXhighTrue.includes('\x1b[38;2;122;186;255mh'), 'ends with ice electric blue');
+    assert.ok(hydroXhighTrue.includes('\x1b[1m\x1b[38;2;186;130;255m✦ xhigh\x1b[0m'), 'solid electric violet span');
     assert.equal(hydroXhigh16.includes('\x1b[38;2;'), false);
-    assert.ok(hydroXhigh16.includes('\x1b[1m\x1b[95mxhigh'), 'ansi16 uses bold bright magenta for ultra');
-    assert.ok(upperMaxTrue.includes('✦') && upperMaxTrue.includes('\x1b[48;2;42;22;68m'));
+    assert.ok(hydroXhigh16.includes('\x1b[1m\x1b[95m✦ xhigh\x1b[0m'), 'ansi16 uses bold bright magenta for ultra');
+    assert.ok(upperMaxTrue.includes('\x1b[1m\x1b[38;2;186;130;255m✦ max\x1b[0m'), 'solid electric violet max span');
   });
 
-  void it('styles Orchestrator dual-role efforts per tier with independent amber and aurora micro-glow pills', () => {
+  void it('emits no ANSI background fill escapes for peak or ultra effort across idle and active frames', () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ['G4 Carbon', 'high'],
+      ['G4 Neon', 'xhigh'],
+      ['G4 Hydrogen', 'max'],
+      ['Orchestrator (Neon/Carbon)', 'high/high'],
+      ['Orchestrator (Carbon/Hydrogen)', 'high/xhigh'],
+    ];
+
+    for (const [model, effort] of cases) {
+      for (const colorLevel of ['truecolor', 'ansi16'] as const) {
+        for (const active of [false, true]) {
+          for (const nowSec of [0, 0.3, 0.9, 1.5, 2.75]) {
+            const rendered = formatModelSegment(model, effort, { colorLevel, active, nowSec });
+            assert.ok(
+              colorLevel === 'truecolor' ? rendered.includes('\x1b[38;2;') : rendered.includes('\x1b[1m'),
+              `${model} ${effort} (${colorLevel}) retains foreground styling`,
+            );
+            assert.equal(
+              hasAnsiBackgroundEscape(rendered),
+              false,
+              `${model} ${effort} (${colorLevel}, active=${String(active)}, nowSec=${String(nowSec)}) must not emit ANSI background escapes`,
+            );
+          }
+        }
+      }
+    }
+  });
+
+  void it('styles Orchestrator dual-role efforts per tier with independent solid amber and violet colors', () => {
     const splitPeak = formatModelSegment('Orchestrator (Neon/Carbon)', 'high/high', {
       colorLevel: 'truecolor',
       active: false,
@@ -240,7 +285,7 @@ void describe('model peak effort micro-glow badges and tiered shimmer', () => {
     });
     assert.equal(stripAnsi(splitPeak), '[Orchestrator (Neon/Carbon) ● high/high]');
     assert.ok(splitPeak.includes('\x1b[33mhigh'), 'Neon high stays regular yellow');
-    assert.ok(splitPeak.includes('\x1b[48;2;54;34;14m'), 'Carbon high renders amber micro-glow pill');
+    assert.ok(splitPeak.includes('\x1b[1m\x1b[38;2;255;208;102mhigh\x1b[0m'), 'Carbon high renders solid amber');
 
     const dualTier = formatModelSegment('Orchestrator (Carbon/Hydrogen)', 'high/xhigh', {
       colorLevel: 'truecolor',
@@ -249,61 +294,30 @@ void describe('model peak effort micro-glow badges and tiered shimmer', () => {
     });
     assert.equal(stripAnsi(dualTier), '[Orchestrator (Carbon/Hydrogen) ✦ high/xhigh]');
     assert.ok(dualTier.includes('\x1b[38;2;148;104;218m['), 'overall bracket upgrades to ultra violet');
-    assert.ok(dualTier.includes('\x1b[48;2;54;34;14m'), 'planner Carbon high keeps amber pill');
-    assert.ok(dualTier.includes('\x1b[48;2;42;22;68m'), 'executor Hydrogen xhigh gets aurora pill');
-
-    // ANSI16 single-side peak sweep starts on glyph (frame 0) and moves straight into Carbon `high` (frame 1)
-    const active0 = formatModelSegment('Orchestrator (Neon/Carbon)', 'high/high', {
-      colorLevel: 'ansi16',
-      active: true,
-      nowSec: 0,
-    });
-    const active1 = formatModelSegment('Orchestrator (Neon/Carbon)', 'high/high', {
-      colorLevel: 'ansi16',
-      active: true,
-      nowSec: 0.35,
-    });
-    assert.ok(active0.includes('\x1b[1m\x1b[97m●'));
-    assert.ok(active1.includes('\x1b[1m\x1b[97mh'));
-    assert.notEqual(active0, active1);
+    assert.ok(dualTier.includes('\x1b[1m\x1b[38;2;255;208;102mhigh\x1b[0m'), 'planner Carbon high keeps solid amber');
+    assert.ok(
+      dualTier.includes('\x1b[1m\x1b[38;2;186;130;255mxhigh\x1b[0m'),
+      'executor Hydrogen xhigh gets solid violet',
+    );
   });
 
-  void it('sweeps active sheen with breathing bg lift and seamless rest beat', () => {
+  void it('keeps peak and ultra effort static without shimmer across idle and active frames', () => {
     for (const [model, effort, glyph] of [
       ['G4 Hydrogen', 'xhigh', '✦'],
       ['G4 Carbon', 'high', '●'],
       ['G4 Argon', 'high', '●'],
+      ['Orchestrator (Neon/Carbon)', 'high/high', '●'],
+      ['Orchestrator (Carbon/Hydrogen)', 'high/xhigh', '✦'],
     ] as const) {
-      const f0 = formatModelSegment(model, effort, { colorLevel: 'truecolor', active: true, nowSec: 0.3 });
-      const f1 = formatModelSegment(model, effort, { colorLevel: 'truecolor', active: true, nowSec: 0.9 });
-      assert.notEqual(f0, f1, `${model} ${effort} must animate while active`);
-      assert.equal(stripAnsi(f0), stripAnsi(f1));
-      assert.equal(stripAnsi(f0), `[${model} ${glyph} ${effort}]`);
-
-      const idle0 = formatModelSegment(model, effort, { colorLevel: 'truecolor', active: false, nowSec: 0.3 });
-      const idle1 = formatModelSegment(model, effort, { colorLevel: 'truecolor', active: false, nowSec: 0.9 });
-      assert.equal(idle0, idle1, `${model} ${effort} must freeze when idle`);
+      for (const colorLevel of ['truecolor', 'ansi16'] as const) {
+        const idle = formatModelSegment(model, effort, { colorLevel, active: false, nowSec: 0 });
+        for (const nowSec of [0, 0.3, 0.6, 0.9, 1.5, 2.75]) {
+          const activeFrame = formatModelSegment(model, effort, { colorLevel, active: true, nowSec });
+          assert.equal(activeFrame, idle, `${model} ${effort} (${colorLevel}) must stay static at nowSec=${nowSec}`);
+          assert.equal(stripAnsi(activeFrame), `[${model} ${glyph} ${effort}]`);
+        }
+      }
     }
-
-    // ANSI16 sweep lights at least one character on every active sweep frame
-    for (let frame = 0; frame < 5; frame += 1) {
-      const rendered = formatModelSegment('G4 Carbon', 'high', {
-        colorLevel: 'ansi16',
-        active: true,
-        nowSec: frame * 0.3 + 0.05,
-      });
-      assert.ok(rendered.includes('\x1b[97m'), `ANSI16 sweep frame ${frame} must not be dark dead frame`);
-    }
-
-    // Rest beat matches calm idle tone seamlessly
-    const ansiRest = formatModelSegment('G4 Carbon', 'high', { colorLevel: 'ansi16', active: true, nowSec: 1.6 });
-    const ansiIdle = formatModelSegment('G4 Carbon', 'high', { colorLevel: 'ansi16', active: false, nowSec: 1.6 });
-    assert.equal(ansiRest, ansiIdle);
-
-    // TrueColor single-part `high` has charLen=4 -> sweepFrames=8, rest frames 8..11 -> frame 9 at 2.75s
-    const trueRest = formatModelSegment('G4 Carbon', 'high', { colorLevel: 'truecolor', active: true, nowSec: 2.75 });
-    const trueIdle = formatModelSegment('G4 Carbon', 'high', { colorLevel: 'truecolor', active: false, nowSec: 2.75 });
-    assert.equal(trueRest, trueIdle);
 
     // Non-peak tiers keep quiet quadrant stepping while active
     const lowActive0 = formatModelSegment('G3.8 Flash', 'low', { colorLevel: 'ansi16', active: true, nowSec: 0 });

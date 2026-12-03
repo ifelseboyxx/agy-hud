@@ -4,7 +4,6 @@ export const GREEN: string = '\x1b[32m';
 export const YELLOW: string = '\x1b[33m';
 export const MAGENTA: string = '\x1b[35m';
 export const CYAN: string = '\x1b[36m';
-export const BG_DEFAULT: string = '\x1b[49m';
 export const GRAY: string = '\x1b[90m';
 export const BRIGHT_RED: string = '\x1b[91m';
 export const BRIGHT_GREEN: string = '\x1b[92m';
@@ -20,19 +19,6 @@ export type Rgb = readonly [number, number, number];
 
 export function fgRgbEscape([r, g, b]: Rgb): string {
   return `\x1b[38;2;${r};${g};${b}m`;
-}
-
-export function bgRgbEscape([r, g, b]: Rgb): string {
-  return `\x1b[48;2;${r};${g};${b}m`;
-}
-
-export function lerpRgb(base: Rgb, peak: Rgb, t: number): Rgb {
-  const clamped = Math.max(0, Math.min(1, t));
-  return [
-    Math.round(base[0] + (peak[0] - base[0]) * clamped),
-    Math.round(base[1] + (peak[1] - base[1]) * clamped),
-    Math.round(base[2] + (peak[2] - base[2]) * clamped),
-  ];
 }
 
 const BAR_WIDTH: number = 10;

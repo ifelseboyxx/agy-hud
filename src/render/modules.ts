@@ -30,7 +30,7 @@ import {
   visibleLen,
 } from './ansi.ts';
 import { formatCostSegment } from './cost.ts';
-import { type ColorLevel, detectColorLevel, formatModelSegment, isActiveShimmerState } from './effort-style.ts';
+import { type ColorLevel, detectColorLevel, formatModelSegment, isActiveTurnPhase } from './effort-style.ts';
 import { formatGitSegment } from './git-render.ts';
 import { type ActivityLineFormatOptions, resolveLineBudget } from './pack-line.ts';
 import { appendQuotaUsageItems, formatCompactPrimaryQuotaTail } from './quota.ts';
@@ -164,7 +164,7 @@ function buildIdentityLine(ctx: HudModuleRenderContext): string {
     parts.push(
       formatModelSegment(style, {
         colorLevel,
-        active: isActiveShimmerState(data.agent_state),
+        active: isActiveTurnPhase(data.agent_state),
         nowSec: ctx.nowSec,
       }),
     );
