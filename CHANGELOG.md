@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.3] - 2026-12-03
+
+### Highlights
+
+- Add amber badges for model-ceiling `high` and violet badges for `xhigh` and `max`. TrueColor pulses follow active-turn switches, with steady badges at the idle prompt and independent Orchestrator role styling.
+- Track the latest effort observation per session so delayed frames cannot replay a pulse. Resume a steady badge when the model segment or TrueColor becomes available again.
+
+### Fixed
+
+- **hud**: refine effort badges and stabilize ignition transitions ([efeba09](https://github.com/ifelseboyxx/agy-hud/commit/efeba09229837385d0b92ba8a401cc3e5265b96e))
+
 ## [v0.1.2] - 2026-12-02
 
 ### Highlights
@@ -49,7 +60,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Configuration, Profiles & Safe Installer (`dist/cli.mjs`, `scripts/install.mjs`)**: Interactive two-tier `configure -i` TUI, deterministic offline `preview`, sanitized `export-profile` / `import-profile`, unified `/hud` skill, read-only `doctor` CLI storage health diagnostics, ownership-gated `wire` / `unwire` / `--purge`, and atomic rollback on failure.
 - **Zero-Build Distribution & Release Pipeline**: Standalone 5-file `dist/` build with `100755` executable modes, `pnpm dist:check`, `pnpm validate:plugin`, and zero-dependency `pnpm release` workflow (`prepare` / `tag` / `notes`).
 
-[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.3...HEAD
+[v0.1.3]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.2...v0.1.3
 [v0.1.2]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.1...v0.1.2
 [v0.1.1]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.0...v0.1.1
 [v0.1.0]: https://github.com/ifelseboyxx/agy-hud/releases/tag/v0.1.0
