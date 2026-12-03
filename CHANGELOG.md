@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.4] - 2026-12-03
+
+### Highlights
+
+- Remove effort-ignition switch transitions and their per-frame file lock / disk state writes, cutting in-process HUD render overhead while keeping model-ceiling amber (`high`) and violet (`xhigh`/`max`) badges, independent Orchestrator role styling, and zero-I/O active-turn shimmer.
+- Keep legacy `v0.1.3` `agy_hud_ignition_*` cache, `.tmp`, and `.lock` patterns in the cache registry so existing files from upgraded installs are automatically reclaimed; remove the `v0.1.3` `PeakIgnitionTier`, `HudIgnitionFrame`, and `RenderHudOptions.ignition` TypeScript API exports.
+
+### Performance
+
+- **hud**: remove effort-ignition transitions and per-frame state lock ([2b932e2](https://github.com/ifelseboyxx/agy-hud/commit/2b932e2e0c9cb3d04fc1542d35c26c852ee4c990))
+
 ## [v0.1.3] - 2026-12-03
 
 ### Highlights
@@ -60,7 +71,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Configuration, Profiles & Safe Installer (`dist/cli.mjs`, `scripts/install.mjs`)**: Interactive two-tier `configure -i` TUI, deterministic offline `preview`, sanitized `export-profile` / `import-profile`, unified `/hud` skill, read-only `doctor` CLI storage health diagnostics, ownership-gated `wire` / `unwire` / `--purge`, and atomic rollback on failure.
 - **Zero-Build Distribution & Release Pipeline**: Standalone 5-file `dist/` build with `100755` executable modes, `pnpm dist:check`, `pnpm validate:plugin`, and zero-dependency `pnpm release` workflow (`prepare` / `tag` / `notes`).
 
-[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.4...HEAD
+[v0.1.4]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.3...v0.1.4
 [v0.1.3]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.2...v0.1.3
 [v0.1.2]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.1...v0.1.2
 [v0.1.1]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.0...v0.1.1
