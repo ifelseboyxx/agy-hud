@@ -387,12 +387,6 @@ export interface HudCollectorOverrides {
 	loadTranscriptActivity?: (cliHome: string, data: StatusLineData) => TranscriptActivity | null;
 	collectAgentsSummary?: (cliHome: string, data: StatusLineData, activityAgents?: readonly ActivityAgentEntry[]) => AgentsSummary;
 }
-export type PeakIgnitionTier = "peak" | "ultra";
-export interface HudIgnitionFrame {
-	readonly tier: PeakIgnitionTier;
-	readonly elapsedMs: number;
-	readonly partIndexes?: readonly number[];
-}
 export interface RenderHudOptions {
 	cliHome?: string;
 	cliSettings?: CliSettings;
@@ -413,5 +407,4 @@ export interface RenderHudOptions {
 	formatActivitySummaryTail?: (remainingCols: number) => string;
 	collectors?: HudCollectorOverrides;
 	env?: NodeJS.ProcessEnv;
-	ignition?: HudIgnitionFrame | null;
 }
