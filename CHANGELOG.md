@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.5] - 2026-12-03
+
+### Highlights
+
+- Remove the 24-bit TrueColor background fill, per-character multi-color gradient, and dynamic active-turn shimmer from peak thinking effort tiers, rendering each tier (`low`, `medium`, `high`, model-ceiling `high`, and `xhigh`/`max`) as a clean static solid foreground color across single-model and `Orchestrator` displays.
+- Clean up now-unused ANSI helpers (`BG_DEFAULT`, `bgRgbEscape`, `lerpRgb`), align `isActiveTurnPhase` naming with Turn Phase terminology, and refresh `assets/preview.png` and tracked `dist/` bundles.
+
+### Fixed
+
+- **hud**: simplify peak effort to static solid tier colors ([1383df1](https://github.com/ifelseboyxx/agy-hud/commit/1383df11981a334593ad4b577dbe59f779226ec4))
+
 ## [v0.1.4] - 2026-12-03
 
 ### Highlights
@@ -71,7 +82,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Configuration, Profiles & Safe Installer (`dist/cli.mjs`, `scripts/install.mjs`)**: Interactive two-tier `configure -i` TUI, deterministic offline `preview`, sanitized `export-profile` / `import-profile`, unified `/hud` skill, read-only `doctor` CLI storage health diagnostics, ownership-gated `wire` / `unwire` / `--purge`, and atomic rollback on failure.
 - **Zero-Build Distribution & Release Pipeline**: Standalone 5-file `dist/` build with `100755` executable modes, `pnpm dist:check`, `pnpm validate:plugin`, and zero-dependency `pnpm release` workflow (`prepare` / `tag` / `notes`).
 
-[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.5...HEAD
+[v0.1.5]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.4...v0.1.5
 [v0.1.4]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.3...v0.1.4
 [v0.1.3]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.2...v0.1.3
 [v0.1.2]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.1...v0.1.2
