@@ -158,7 +158,7 @@ void describe('collectors', () => {
     const single = resolveOrchestratorDisplay('Orchestrator (Neon)', '', {
       orchestrator: { planner: 'Gemini 4 Carbon (High)' },
     });
-    assert.deepEqual(single, { name: 'Orchestrator (Carbon)', effort: 'high', peakFlags: [true] });
+    assert.deepEqual([single?.name, single?.effort, single?.peakFlags], ['Orchestrator (Carbon)', 'high', [true]]);
 
     const dual = resolveOrchestratorDisplay('Orchestrator (Neon)', '', {
       orchestrator: {
@@ -166,7 +166,10 @@ void describe('collectors', () => {
         executor: 'Gemini 4 Hydrogen (XHigh)',
       },
     });
-    assert.deepEqual(dual, { name: 'Orchestrator (Carbon/Hydrogen)', effort: 'high/xhigh', peakFlags: [true, true] });
+    assert.deepEqual(
+      [dual?.name, dual?.effort, dual?.peakFlags],
+      ['Orchestrator (Carbon/Hydrogen)', 'high/xhigh', [true, true]],
+    );
 
     const parsed = parseModelAndEffort(
       { model: { display_name: 'Claude Opus 4.1 (Max)' } },

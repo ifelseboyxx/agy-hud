@@ -339,7 +339,8 @@ void describe('preview screenshot HTML generator', () => {
     assert.equal(html.includes(String.fromCharCode(0x1b)), false, 'must convert all ANSI escapes to HTML spans');
     assert.ok(html.includes('accept edits on'));
     assert.ok(html.includes('G4 Carbon'));
-    assert.ok(html.includes('rgb(148, 188, 228)'));
+    assert.ok(html.includes('rgb(188, 136, 58)'), 'amber bracket tone for model-ceiling high');
+    assert.ok(html.includes('background:rgb('), 'renders TrueColor micro-glow badge background');
     assert.ok(html.includes('Context'));
     assert.ok(html.includes('Gemini'));
     assert.ok(html.includes('Claude/GPT'));
