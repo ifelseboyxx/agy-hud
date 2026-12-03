@@ -44,7 +44,7 @@ Antigravity 在执行任务时，你往往想一眼看清当前模型与思考�
 ```
 
 - **模式行（`mode`）** — 当前权限或代理模式（`bypass permissions`、`accept edits`、`plan`、`auto`、`default`）、可选 Vim 标记（`[NORMAL]` / `[INSERT]`）及切换提示
-- **身份与性能（`identity`）** — 模型与按模型上限自适应的思考强度显示（`◔ low` / `◑ medium` / `◕ high` / `● 最高思考` / `✦ xhigh|max`，普通模型最高档自动升级为暖琥珀金微光徽章，`xhigh`/`max` 升格为电紫极光渐变微光徽章，运行态带徽章内流光；`Orchestrator (Planner/Executor)` 按角色独立判定）、工作区与带缓存的增强 Git 状态（`=+!->?$ ↑N↓N` 与 `+N -M` 变更行数，宽度 `< 100` 自动降级为 `git:(branch*)`）、耗时、`Swarm` / `Agents` 计数、运行时徽章（`@agent`、`Battle`、`Bg Tasks`、`! Approval`、`! Auth`、`Review`、`Retry`、`! Error`、`Queued`）、纯离线美元/人民币会话费用（当宿主通过 `statusLine` stdin 上报有效 `cost` 总额时显示，估算价带 `~` 前缀；未上报时自动隐藏，例如配额订阅或未上报定价的模型）与宽度自适应 **Perf Capsule**（`token/s`、`TTFT`、带异常预警的 `Cache%`）
+- **身份与性能（`identity`）** — 模型与按模型上限自适应的思考强度显示（`◔ low` / `◑ medium` / `◕ high` / `● 最高思考` / `✦ xhigh|max`，普通模型最高档自动升级为纯暖琥珀金标识，`xhigh`/`max` 升格为纯电紫标识；`Orchestrator (Planner/Executor)` 按角色独立判定）、工作区与带缓存的增强 Git 状态（`=+!->?$ ↑N↓N` 与 `+N -M` 变更行数，宽度 `< 100` 自动降级为 `git:(branch*)`）、耗时、`Swarm` / `Agents` 计数、运行时徽章（`@agent`、`Battle`、`Bg Tasks`、`! Approval`、`! Auth`、`Review`、`Retry`、`! Error`、`Queued`）、纯离线美元/人民币会话费用（当宿主通过 `statusLine` stdin 上报有效 `cost` 总额时显示，估算价带 `~` 前缀；未上报时自动隐藏，例如配额订阅或未上报定价的模型）与宽度自适应 **Perf Capsule**（`token/s`、`TTFT`、带异常预警的 `Cache%`）
 - **上下文与配额（`usage`）** — 随占用变色的有效上下文预算进度条（结合服务端实测输入预警提前压缩，并按宿主同口径估算压缩后占用 `~used/max`），以及直观的 `Gemini` / `Claude/GPT` 剩余配额（显式 `left`、整数百分比含 `<1%`/`99%`/`100%` 边界精度、紧凑 `4d6h` 重置倒计时及按需显示的配额消耗预测 `~0% <eta>` / `!`）
 - **活动行（`tools`、`skills`、`mcps`、`agents`、`todos`）与摘要行（`activity`）** — 运行中与已完成工具、已加载 Skills 与 MCP 服务、`/swarm` 与子代理芯片（`◐` 工作中、`◌` 等待中）及待办进度；超宽时折叠为支持 OSC 8 点击直达的 `+N more`（或 `· snapshot`）
 
@@ -67,7 +67,7 @@ Antigravity 在执行任务时，你往往想一眼看清当前模型与思考�
 agy plugin install https://github.com/ifelseboyxx/agy-hud
 
 # 或锁定到具体发布版本（仅支持单段 semver 标签，切勿向 agy plugin install 传入 .zip 压缩包）
-agy plugin install https://github.com/ifelseboyxx/agy-hud/tree/v0.1.4
+agy plugin install https://github.com/ifelseboyxx/agy-hud/tree/v0.1.5
 ```
 
 启动 `agy`，一步激活终端状态栏（热重载立即生效，无需重启）：

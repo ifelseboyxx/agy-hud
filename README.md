@@ -44,7 +44,7 @@ The default (`full`) layout renders active mode, identity and performance metric
 ```
 
 - **Mode (`mode`)** — active permission or agent mode (`bypass permissions`, `accept edits`, `plan`, `auto`, `default`), optional Vim tag (`[NORMAL]` / `[INSERT]`), and cycle hint
-- **Identity & Perf (`identity`)** — model and model-aware thinking effort (`◔ low` / `◑ medium` / `◕ high` / `● peak` / `✦ xhigh|max`, automatically promoting each model's highest supported tier to a warm amber-gold micro-glow badge for ceiling `high` or an electric violet-magenta-ice aurora badge for `xhigh`/`max`, with active-turn sheen; `Orchestrator (Planner/Executor)` applies this per role), workspace and cached enhanced Git status (`=+!->?$ ↑N↓N` + `+N -M` tracked diff lines, degrading to `git:(branch*)` below 100 cols), duration, `Swarm` / `Agents` counter, runtime badges (`@agent`, `Battle`, `Bg Tasks`, `! Approval`, `! Auth`, `Review`, `Retry`, `! Error`, `Queued`), offline USD/CNY session cost (shown when the host reports a valid `cost` total in `statusLine` stdin, prefixed with `~` when estimated; auto-hidden when omitted, e.g. on quota subscriptions or models without reported pricing), and width-adaptive Perf Capsule (`token/s`, `TTFT`, `Cache%` with anomaly alerts)
+- **Identity & Perf (`identity`)** — model and model-aware thinking effort (`◔ low` / `◑ medium` / `◕ high` / `● peak` / `✦ xhigh|max`, automatically promoting each model's highest supported tier to a solid warm amber-gold highlight for ceiling `high` or solid electric violet for `xhigh`/`max`; `Orchestrator (Planner/Executor)` applies this per role), workspace and cached enhanced Git status (`=+!->?$ ↑N↓N` + `+N -M` tracked diff lines, degrading to `git:(branch*)` below 100 cols), duration, `Swarm` / `Agents` counter, runtime badges (`@agent`, `Battle`, `Bg Tasks`, `! Approval`, `! Auth`, `Review`, `Retry`, `! Error`, `Queued`), offline USD/CNY session cost (shown when the host reports a valid `cost` total in `statusLine` stdin, prefixed with `~` when estimated; auto-hidden when omitted, e.g. on quota subscriptions or models without reported pricing), and width-adaptive Perf Capsule (`token/s`, `TTFT`, `Cache%` with anomaly alerts)
 - **Context & Quota (`usage`)** — color-coded Context Budget bar (`used/budget`) combining local and server-reported input pressure with host-aligned compaction estimates (`~used/max`), alongside human-readable `Gemini` / `Claude/GPT` remaining quotas (`left`, integer percentages with `<1%`/`99%`/`100%` edge accuracy, compact `4d6h` resets, and conditional Quota Pace depletion forecast `~0% <eta>` / `!`)
 - **Activity (`tools`, `skills`, `mcps`, `agents`, `todos`, or `activity`)** — running and completed tools, loaded skills and MCP servers, `/swarm` and subagent chips (`◐` working, `◌` waiting), and todo progress; width-packed with clickable OSC 8 `+N more` (or `· snapshot`) links
 
@@ -67,7 +67,7 @@ Requires **Node.js `^22.20.0 || >=24.0.0`** on macOS, Linux, or Windows. Zero bu
 agy plugin install https://github.com/ifelseboyxx/agy-hud
 
 # Or pin a specific release tag (single-segment semver tag only; never pass .zip archives)
-agy plugin install https://github.com/ifelseboyxx/agy-hud/tree/v0.1.4
+agy plugin install https://github.com/ifelseboyxx/agy-hud/tree/v0.1.5
 ```
 
 Start `agy` and activate the terminal status line in one step (hot-reloads immediately, no restart needed):
