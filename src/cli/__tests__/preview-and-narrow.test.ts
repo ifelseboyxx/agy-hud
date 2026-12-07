@@ -257,11 +257,11 @@ void describe('agy-hud preview command', () => {
     assert.equal(wide.includes('\x1b'), false);
     assert.ok(wide.includes('Gemini 5h: 82% left (2h15m) | 7d: 91% left (4d6h)'));
     assert.ok(wide.includes('Cost ~$0.420 / ¥3.05'));
-    assert.ok(wide.includes('git:(main +!? ↑1) +48 -12'));
+    assert.ok(wide.includes('git:(main ↑1) 6f +48 -12'));
 
     const narrow = runPreviewCommand(['--narrow', '--no-color'], { cliHome });
     assert.equal(narrow.includes('Cost'), false);
-    assert.ok(narrow.includes('git:(main*)'));
+    assert.ok(narrow.includes('git:(main) 6f'));
     assert.ok(narrow.includes('Gemini 5h: 82% (2h15m)'));
 
     const allPresets = runPreviewCommand(['--all-presets', '--no-color'], { cliHome });

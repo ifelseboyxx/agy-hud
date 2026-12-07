@@ -101,6 +101,7 @@ function createHudPreviewFixture(termWidth: number): HudPreviewFixture {
   const gitInfo: GitStatusInfo = {
     branch: 'main',
     dirty: true,
+    changedFiles: 6,
     staged: 2,
     modified: 3,
     untracked: 1,

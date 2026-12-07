@@ -121,6 +121,7 @@ function renderPreviewHudLines(nowSec: number): string[] {
       gitInfo: {
         branch: 'main',
         dirty: true,
+        changedFiles: 6,
         staged: 2,
         modified: 3,
         untracked: 1,

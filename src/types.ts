@@ -150,6 +150,8 @@ export interface StatusLineData {
 export interface GitStatusInfo {
   branch: string;
   dirty: boolean;
+  /** Deduplicated changed file count; when omitted, renderers derive an approximate lower bound from legacy counters. */
+  changedFiles?: number;
   staged?: number;
   modified?: number;
   deleted?: number;
