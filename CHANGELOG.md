@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.2.0] - 2026-12-07
+
+### Highlights
+
+- Upgrade the HUD Git status segment to a unified two-domain display (`git:(branch =N ↑A↓B) Nf +X -Y`, degrading to `git:(branch =N) Nf` below 100 columns), reporting deduplicated changed file counts (`GitStatusInfo.changedFiles`) and adding bounded untracked text file line counts (`200` entries / `50` files / `256 KiB` per file / `2 MiB` total / wall-clock deadline, skipping symlinks and NUL-byte binaries) alongside unborn-HEAD empty-tree diffs.
+- Harden cached Git subprocess collection with `GIT_NO_LAZY_FETCH`, `GIT_ALLOW_PROTOCOL`, `GIT_ATTR_NOSYSTEM`, neutralized repo-local `filter.*`/`diff.*` command configs, a `4 MiB` stdout buffer with `ENOBUFS` fallback to `--untracked-files=normal`, short-TTL degraded negative caching, and refreshed `assets/preview.png` and tracked `dist/` bundles.
+
+### Added
+
+- **hud**: render two-domain git status with changed file count and untracked lines ([efdb49f](https://github.com/ifelseboyxx/agy-hud/commit/efdb49f687a15dcf7cadbb44cf665fca4bfe5d8d))
+
 ## [v0.1.5] - 2026-12-03
 
 ### Highlights
@@ -82,7 +93,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Configuration, Profiles & Safe Installer (`dist/cli.mjs`, `scripts/install.mjs`)**: Interactive two-tier `configure -i` TUI, deterministic offline `preview`, sanitized `export-profile` / `import-profile`, unified `/hud` skill, read-only `doctor` CLI storage health diagnostics, ownership-gated `wire` / `unwire` / `--purge`, and atomic rollback on failure.
 - **Zero-Build Distribution & Release Pipeline**: Standalone 5-file `dist/` build with `100755` executable modes, `pnpm dist:check`, `pnpm validate:plugin`, and zero-dependency `pnpm release` workflow (`prepare` / `tag` / `notes`).
 
-[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.2.0...HEAD
+[v0.2.0]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.5...v0.2.0
 [v0.1.5]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.4...v0.1.5
 [v0.1.4]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.3...v0.1.4
 [v0.1.3]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.2...v0.1.3

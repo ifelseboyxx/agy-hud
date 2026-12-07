@@ -1,7 +1,5 @@
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
 import { gitCacheFileName } from '../core/cache-registry.ts';
@@ -14,60 +12,20 @@ import {
 import { isFiniteNum, isPlainObject, nonEmptyStr } from '../core/guards.ts';
 import { resolveCliSubdirFile } from '../core/safe-path.ts';
 import type { GitStatusInfo, StatusLineVcs } from '../types.ts';
+import {
+  buildNeutralizedGitEnv,
+  buildSafeGitEnv,
+  runGitCmd,
+  SAFE_GIT_CONFIG_ARGS,
+  SAFE_GIT_DIFF_FLAGS,
+} from './git-env.ts';
+import { countUntrackedLines, extractUntrackedPaths } from './git-untracked.ts';
+
+export { buildSafeGitEnv, SAFE_GIT_CONFIG_ARGS };
 
 export const GIT_CACHE_TTL_MS: number = 2_000;
 const GIT_CMD_TIMEOUT_MS = 150;
-const GIT_CMD_MAX_BUFFER = 512 * 1024;
 const MAX_GIT_META_BYTES = 64 * 1024;
-
-export const SAFE_GIT_CONFIG_ARGS: readonly string[] = [
-  '--no-optional-locks',
-  '-c',
-  'core.fsmonitor=false',
-  '-c',
-  'core.untrackedCache=false',
-  '-c',
-  'diff.external=',
-  '-c',
-  'core.pager=cat',
-];
-
-const SAFE_GIT_DIFF_FLAGS: readonly string[] = ['--numstat', '--no-ext-diff', '--no-textconv'];
-
-const SAFE_GIT_ENV_KEYS: readonly string[] = [
-  'PATH',
-  'HOME',
-  'USERPROFILE',
-  'HOMEDRIVE',
-  'HOMEPATH',
-  'SYSTEMROOT',
-  'SystemRoot',
-  'COMSPEC',
-  'ComSpec',
-  'TMPDIR',
-  'TEMP',
-  'TMP',
-  'LANG',
-  'LC_ALL',
-];
-
-export function buildSafeGitEnv(repoRoot: string, baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
-    GIT_OPTIONAL_LOCKS: '0',
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: os.platform() === 'win32' ? 'NUL' : '/dev/null',
-    GIT_EXTERNAL_DIFF: '',
-    GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(repoRoot)),
-  };
-  for (const key of SAFE_GIT_ENV_KEYS) {
-    const val = baseEnv[key];
-    if (val !== undefined) {
-      env[key] = val;
-    }
-  }
-  return env;
-}
 
 export interface GitRepoLocations {
   readonly repoRoot: string;
@@ -79,12 +37,14 @@ interface GitCacheRecord {
   readonly head: string;
   readonly indexMtimeMs: number;
   readonly indexSize: number;
+  readonly degraded?: boolean;
   readonly info: GitStatusInfo;
 }
 
 export interface DetectGitStatusOptions {
   readonly nowMs?: number;
   readonly timeoutMs?: number;
+  readonly maxBuffer?: number;
 }
 
 function readBoundedRegularMeta(filePath: string): string | null {
@@ -198,6 +158,19 @@ function parseCachedGitRecord(raw: Record<string, unknown> | null): GitCacheReco
   if (!isFiniteNum(raw.indexMtimeMs) || !isFiniteNum(raw.indexSize) || !isPlainObject(raw.info)) return null;
   const info = raw.info;
   if (typeof info.branch !== 'string' || typeof info.dirty !== 'boolean') return null;
+  if (raw.degraded === true) {
+    return {
+      ts: raw.ts,
+      head: raw.head,
+      indexMtimeMs: raw.indexMtimeMs,
+      indexSize: raw.indexSize,
+      degraded: true,
+      info: { branch: info.branch, dirty: info.dirty },
+    };
+  }
+  // Cache records from v0.1.5 and earlier omit deduplicated changedFiles and untracked line counts; miss and refresh.
+  // Remove this guard on the next cache schema/filename version bump.
+  if (!isFiniteNum(info.changedFiles) || !Number.isInteger(info.changedFiles) || info.changedFiles < 0) return null;
   return {
     ts: raw.ts,
     head: raw.head,
@@ -206,6 +179,7 @@ function parseCachedGitRecord(raw: Record<string, unknown> | null): GitCacheReco
     info: {
       branch: info.branch,
       dirty: info.dirty,
+      changedFiles: info.changedFiles,
       staged: parseNonNegInt(info.staged),
       modified: parseNonNegInt(info.modified),
       deleted: parseNonNegInt(info.deleted),
@@ -224,6 +198,7 @@ function parseCachedGitRecord(raw: Record<string, unknown> | null): GitCacheReco
 export function parsePorcelainV2Status(stdout: string, fallbackBranch: string): GitStatusInfo {
   let branch = fallbackBranch;
   let headOid = '';
+  let changedFiles = 0;
   let staged = 0;
   let modified = 0;
   let deleted = 0;
@@ -255,10 +230,13 @@ export function parsePorcelainV2Status(stdout: string, fallbackBranch: string): 
       const count = Number.parseInt(line.slice('# stash '.length).trim(), 10);
       if (Number.isFinite(count) && count > 0) stash = count;
     } else if (line.startsWith('u ')) {
+      changedFiles += 1;
       conflicted += 1;
     } else if (line.startsWith('? ')) {
+      changedFiles += 1;
       untracked += 1;
     } else if (line.startsWith('1 ') || line.startsWith('2 ')) {
+      changedFiles += 1;
       const xy = line.slice(2, 4);
       const x = xy[0] ?? '.';
       const y = xy[1] ?? '.';
@@ -278,10 +256,11 @@ export function parsePorcelainV2Status(stdout: string, fallbackBranch: string): 
     }
   }
 
-  const dirty = staged > 0 || modified > 0 || deleted > 0 || renamed > 0 || untracked > 0 || conflicted > 0;
+  const dirty = changedFiles > 0;
   return {
     branch,
     dirty,
+    changedFiles,
     staged,
     modified,
     deleted,
@@ -311,16 +290,17 @@ export function parseDiffNumstat(stdout: string): { readonly diffAdded: number; 
   return { diffAdded, diffDeleted };
 }
 
-function runGitCmd(repoRoot: string, args: readonly string[], timeoutMs: number): { ok: boolean; stdout: string } {
-  const res = spawnSync('git', [...SAFE_GIT_CONFIG_ARGS, ...args], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    timeout: timeoutMs,
-    maxBuffer: GIT_CMD_MAX_BUFFER,
-    windowsHide: true,
-    env: buildSafeGitEnv(repoRoot),
-  });
-  return { ok: !res.error && res.status === 0, stdout: res.stdout ?? '' };
+function resolveDiffBase(
+  repoRoot: string,
+  statusStdout: string,
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv,
+): string | null {
+  if (!/(?:^|\r?\n)# branch\.oid \(initial\)(?:\r?\n|$)/.test(statusStdout)) {
+    return 'HEAD';
+  }
+  const treeRes = runGitCmd(repoRoot, ['hash-object', '-t', 'tree', '--stdin'], timeoutMs, env, { input: '' });
+  return treeRes.ok ? (nonEmptyStr(treeRes.stdout.trim()) ?? null) : null;
 }
 
 function buildFallbackGitInfo(headContent: string, stdinVcs?: StatusLineVcs): GitStatusInfo {
@@ -336,6 +316,27 @@ function buildFallbackGitInfo(headContent: string, stdinVcs?: StatusLineVcs): Gi
   };
 }
 
+function cacheDegradedFallback(
+  cachePath: string | null,
+  nowMs: number,
+  headContent: string,
+  indexStat: { mtimeMs: number; size: number },
+  fallback: GitStatusInfo,
+): GitStatusInfo {
+  if (cachePath !== null) {
+    const record: GitCacheRecord = {
+      ts: nowMs,
+      head: headContent,
+      indexMtimeMs: indexStat.mtimeMs,
+      indexSize: indexStat.size,
+      degraded: true,
+      info: { branch: fallback.branch, dirty: fallback.dirty },
+    };
+    writeBoundedPrivateJsonCache(cachePath, record, DEFAULT_MAX_REGULAR_JSON_BYTES);
+  }
+  return fallback;
+}
+
 export function detectGitStatus(
   cliHome: string | undefined,
   cwd: string | undefined,
@@ -349,6 +350,7 @@ export function detectGitStatus(
 
   const nowMs = options?.nowMs ?? Date.now();
   const timeoutMs = options?.timeoutMs ?? GIT_CMD_TIMEOUT_MS;
+  const maxBuffer = options?.maxBuffer;
   const headContent = readRawHeadContent(repo.gitDir);
   const indexStat = statGitIndex(repo.gitDir);
   const cachePath = cliHome !== undefined ? resolveGitCachePath(cliHome, repo.repoRoot) : null;
@@ -365,13 +367,33 @@ export function detectGitStatus(
       cached.indexMtimeMs === indexStat.mtimeMs &&
       cached.indexSize === indexStat.size
     ) {
-      return cached.info;
+      return cached.degraded === true ? buildFallbackGitInfo(headContent, stdinVcs) : cached.info;
     }
   }
 
-  const statusRes = runGitCmd(repo.repoRoot, ['status', '--porcelain=v2', '--branch', '--show-stash'], timeoutMs);
+  const gitEnv = buildNeutralizedGitEnv(repo.repoRoot, buildSafeGitEnv(repo.repoRoot), timeoutMs);
+  if (gitEnv === null) {
+    return cacheDegradedFallback(cachePath, nowMs, headContent, indexStat, buildFallbackGitInfo(headContent, stdinVcs));
+  }
+
+  let statusRes = runGitCmd(
+    repo.repoRoot,
+    ['status', '--porcelain=v2', '--branch', '--show-stash', '--untracked-files=all'],
+    timeoutMs,
+    gitEnv,
+    { maxBuffer },
+  );
+  if (!statusRes.ok && statusRes.errorCode === 'ENOBUFS') {
+    statusRes = runGitCmd(
+      repo.repoRoot,
+      ['status', '--porcelain=v2', '--branch', '--show-stash', '--untracked-files=normal'],
+      timeoutMs,
+      gitEnv,
+      { maxBuffer },
+    );
+  }
   if (!statusRes.ok) {
-    return buildFallbackGitInfo(headContent, stdinVcs);
+    return cacheDegradedFallback(cachePath, nowMs, headContent, indexStat, buildFallbackGitInfo(headContent, stdinVcs));
   }
 
   const fallbackBranch = nonEmptyStr(stdinVcs?.branch) ?? parseBranchFromHeadContent(headContent);
@@ -384,29 +406,27 @@ export function detectGitStatus(
     (parsed.conflicted ?? 0) > 0;
 
   if (hasTrackedChanges) {
-    const isUnbornHead = /(?:^|\r?\n)# branch\.oid \(initial\)(?:\r?\n|$)/.test(statusRes.stdout);
-    if (isUnbornHead) {
-      const cachedRes = runGitCmd(repo.repoRoot, ['diff', '--cached', ...SAFE_GIT_DIFF_FLAGS, '--'], timeoutMs);
-      if (cachedRes.ok) {
-        const stagedStats = parseDiffNumstat(cachedRes.stdout);
-        parsed.diffAdded = stagedStats.diffAdded;
-        parsed.diffDeleted = stagedStats.diffDeleted;
-      }
-      if ((parsed.modified ?? 0) > 0 || (parsed.deleted ?? 0) > 0) {
-        const wtRes = runGitCmd(repo.repoRoot, ['diff', ...SAFE_GIT_DIFF_FLAGS, '--'], timeoutMs);
-        if (wtRes.ok) {
-          const wtStats = parseDiffNumstat(wtRes.stdout);
-          parsed.diffAdded = (parsed.diffAdded ?? 0) + wtStats.diffAdded;
-          parsed.diffDeleted = (parsed.diffDeleted ?? 0) + wtStats.diffDeleted;
-        }
-      }
-    } else {
-      const diffRes = runGitCmd(repo.repoRoot, ['diff', ...SAFE_GIT_DIFF_FLAGS, 'HEAD', '--'], timeoutMs);
+    const base = resolveDiffBase(repo.repoRoot, statusRes.stdout, timeoutMs, gitEnv);
+    if (base !== null) {
+      const diffRes = runGitCmd(repo.repoRoot, ['diff', ...SAFE_GIT_DIFF_FLAGS, base, '--'], timeoutMs, gitEnv, {
+        maxBuffer,
+      });
       if (diffRes.ok) {
         const stats = parseDiffNumstat(diffRes.stdout);
         parsed.diffAdded = stats.diffAdded;
         parsed.diffDeleted = stats.diffDeleted;
       }
+    }
+  }
+
+  if ((parsed.untracked ?? 0) > 0) {
+    const untrackedAdded = countUntrackedLines(
+      repo.repoRoot,
+      extractUntrackedPaths(statusRes.stdout),
+      Date.now() + timeoutMs,
+    );
+    if (untrackedAdded > 0) {
+      parsed.diffAdded = (parsed.diffAdded ?? 0) + untrackedAdded;
     }
   }
 

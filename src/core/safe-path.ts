@@ -39,7 +39,7 @@ function lstatOutcome(p: string): LstatOutcome {
   }
 }
 
-function realpathIfExists(p: string): string | null {
+export function realpathIfExists(p: string): string | null {
   try {
     return realpathSync(p);
   } catch {

@@ -126,11 +126,12 @@ void describe('multi-currency cost formatting', () => {
   });
 });
 
-void describe('enhanced git segment rendering', () => {
+void describe('two-domain git segment rendering', () => {
   const sampleData: StatusLineData = { workspace: { current_dir: '/repo/agy-hud' } };
   const richGit: GitStatusInfo = {
     branch: 'feat/ux',
     dirty: true,
+    changedFiles: 6,
     conflicted: 1,
     staged: 2,
     modified: 3,
@@ -144,18 +145,48 @@ void describe('enhanced git segment rendering', () => {
     diffDeleted: 12,
   };
 
-  void it('renders full status flags, ahead/behind, and diff counts at >= 100 cols', () => {
+  void it('renders conflict count, upstream sync, changedFiles, and diff stats at >= 100 cols', () => {
     const rendered = stripAnsi(formatGitSegment(sampleData, richGit, 120));
-    assert.equal(rendered, 'agy-hud git:(feat/ux =+!->?$ ↑2↓1) +48 -12');
+    assert.equal(rendered, 'agy-hud git:(feat/ux =1 ↑2↓1) 6f +48 -12');
   });
 
-  void it('degrades cleanly to git:(branch*) below 100 cols', () => {
-    const rendered = stripAnsi(formatGitSegment(sampleData, richGit, 90));
-    assert.equal(rendered, 'agy-hud git:(feat/ux*)');
+  void it('renders compact changedFiles and single-sided diff additions when upstream and conflicts are clear', () => {
+    const rendered = stripAnsi(
+      formatGitSegment(
+        { workspace: { current_dir: '/repo/enterprise-certification' } },
+        { branch: 'lx/realname_master', dirty: true, changedFiles: 1, modified: 1, diffAdded: 2, diffDeleted: 0 },
+        120,
+      ),
+    );
+    assert.equal(rendered, 'enterprise-certification git:(lx/realname_master) 1f +2');
   });
 
-  void it('renders clean repository without status suffix', () => {
-    const rendered = stripAnsi(formatGitSegment(sampleData, { branch: 'main', dirty: false }, 120));
-    assert.equal(rendered, 'agy-hud git:(main)');
+  void it('keeps conflict count and changedFiles below 100 cols while dropping upstream and diff line counts', () => {
+    assert.equal(stripAnsi(formatGitSegment(sampleData, richGit, 90)), 'agy-hud git:(feat/ux =1) 6f');
+    const noConflict: GitStatusInfo = { ...richGit, conflicted: 0 };
+    assert.equal(stripAnsi(formatGitSegment(sampleData, noConflict, 90)), 'agy-hud git:(feat/ux) 6f');
+  });
+
+  void it('falls back to dirty asterisk only when changedFiles is unavailable and stays quiet when clean', () => {
+    assert.equal(stripAnsi(formatGitSegment(sampleData, { branch: 'main', dirty: false }, 120)), 'agy-hud git:(main)');
+    assert.equal(stripAnsi(formatGitSegment(sampleData, { branch: 'main', dirty: true }, 120)), 'agy-hud git:(main*)');
+    assert.equal(
+      stripAnsi(formatGitSegment(sampleData, { branch: 'main', dirty: true, ahead: 1 }, 120)),
+      'agy-hud git:(main* ↑1)',
+    );
+    assert.equal(stripAnsi(formatGitSegment(sampleData, { branch: 'main', dirty: true }, 90)), 'agy-hud git:(main*)');
+  });
+
+  void it('derives changedFiles fallback when legacy callers omit changedFiles', () => {
+    const legacyGit: GitStatusInfo = {
+      branch: 'main',
+      dirty: true,
+      staged: 1,
+      modified: 2,
+      untracked: 1,
+      diffAdded: 10,
+      diffDeleted: 3,
+    };
+    assert.equal(stripAnsi(formatGitSegment(sampleData, legacyGit, 120)), 'agy-hud git:(main) 3f +10 -3');
   });
 });

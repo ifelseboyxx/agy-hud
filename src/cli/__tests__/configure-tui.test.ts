@@ -205,11 +205,11 @@ void describe('configure TUI live preview and frame rendering', () => {
     assert.equal(reorderedLines.length, 2);
     assert.ok(reorderedLines[0]?.includes('Context'));
     assert.ok(reorderedLines[1]?.includes('Carbon'));
-    assert.ok(reorderedLines[1]?.includes('git:(main +!? ↑1) +48 -12'));
+    assert.ok(reorderedLines[1]?.includes('git:(main ↑1) 6f +48 -12'));
     assert.equal(reorderedLines[1]?.includes('Cost'), false);
 
     const narrowReordered = buildConfigurePreviewLines(reordered, 80, false);
-    assert.ok(narrowReordered[1]?.includes('git:(main*)'));
+    assert.ok(narrowReordered[1]?.includes('git:(main) 6f'));
   });
 
   void it('renders Tier 1 Preset Picker with all 5 presets, descriptions, and live preview', () => {

@@ -34,7 +34,7 @@ The default (`full`) layout renders active mode, identity and performance metric
 
 ```text
  ⏵⏵ accept edits on (shift+tab to cycle)
- [G4 Carbon ● high] │ agy-hud git:(main +!? ↑1) +48 -12 │ ◷ 12m │ Swarm 1/2 │ Cost ~$0.185 / ¥1.34 │ 86.4 token/s · TTFT 1.6s · Cache 94%
+ [G4 Carbon ● high] │ agy-hud git:(main ↑1) 6f +48 -12 │ ◷ 12m │ Swarm 1/2 │ Cost ~$0.185 / ¥1.34 │ 86.4 token/s · TTFT 1.6s · Cache 94%
   Context █████░░░░░ 48% (246k/512k) │ Gemini 5h: 92% left (3h14m) | 7d: 88% left (4d6h)
   ◐ Edit: lines.ts | ✓ Read ×4 | ✓ Grep ×2 | +3 more
   ✓ Skills (1): hud
@@ -44,7 +44,7 @@ The default (`full`) layout renders active mode, identity and performance metric
 ```
 
 - **Mode (`mode`)** — active permission or agent mode (`bypass permissions`, `accept edits`, `plan`, `auto`, `default`), optional Vim tag (`[NORMAL]` / `[INSERT]`), and cycle hint
-- **Identity & Perf (`identity`)** — model and model-aware thinking effort (`◔ low` / `◑ medium` / `◕ high` / `● peak` / `✦ xhigh|max`, automatically promoting each model's highest supported tier to a solid warm amber-gold highlight for ceiling `high` or solid electric violet for `xhigh`/`max`; `Orchestrator (Planner/Executor)` applies this per role), workspace and cached enhanced Git status (`=+!->?$ ↑N↓N` + `+N -M` tracked diff lines, degrading to `git:(branch*)` below 100 cols), duration, `Swarm` / `Agents` counter, runtime badges (`@agent`, `Battle`, `Bg Tasks`, `! Approval`, `! Auth`, `Review`, `Retry`, `! Error`, `Queued`), offline USD/CNY session cost (shown when the host reports a valid `cost` total in `statusLine` stdin, prefixed with `~` when estimated; auto-hidden when omitted, e.g. on quota subscriptions or models without reported pricing), and width-adaptive Perf Capsule (`token/s`, `TTFT`, `Cache%` with anomaly alerts)
+- **Identity & Perf (`identity`)** — model and model-aware thinking effort (`◔ low` / `◑ medium` / `◕ high` / `● peak` / `✦ xhigh|max`, automatically promoting each model's highest supported tier to a solid warm amber-gold highlight for ceiling `high` or solid electric violet for `xhigh`/`max`; `Orchestrator (Planner/Executor)` applies this per role), workspace and cached enhanced Git status (branch, conflict count `=N` when present, upstream `↑N↓N`, deduplicated changed file count `Nf`, and `+N -M` line counts including bounded untracked text files, degrading to `git:(branch =N) Nf` below 100 cols), duration, `Swarm` / `Agents` counter, runtime badges (`@agent`, `Battle`, `Bg Tasks`, `! Approval`, `! Auth`, `Review`, `Retry`, `! Error`, `Queued`), offline USD/CNY session cost (shown when the host reports a valid `cost` total in `statusLine` stdin, prefixed with `~` when estimated; auto-hidden when omitted, e.g. on quota subscriptions or models without reported pricing), and width-adaptive Perf Capsule (`token/s`, `TTFT`, `Cache%` with anomaly alerts)
 - **Context & Quota (`usage`)** — color-coded Context Budget bar (`used/budget`) combining local and server-reported input pressure with host-aligned compaction estimates (`~used/max`), alongside human-readable `Gemini` / `Claude/GPT` remaining quotas (`left`, integer percentages with `<1%`/`99%`/`100%` edge accuracy, compact `4d6h` resets, and conditional Quota Pace depletion forecast `~0% <eta>` / `!`)
 - **Activity (`tools`, `skills`, `mcps`, `agents`, `todos`, or `activity`)** — running and completed tools, loaded skills and MCP servers, `/swarm` and subagent chips (`◐` working, `◌` waiting), and todo progress; width-packed with clickable OSC 8 `+N more` (or `· snapshot`) links
 
@@ -67,7 +67,7 @@ Requires **Node.js `^22.20.0 || >=24.0.0`** on macOS, Linux, or Windows. Zero bu
 agy plugin install https://github.com/ifelseboyxx/agy-hud
 
 # Or pin a specific release tag (single-segment semver tag only; never pass .zip archives)
-agy plugin install https://github.com/ifelseboyxx/agy-hud/tree/v0.1.5
+agy plugin install https://github.com/ifelseboyxx/agy-hud/tree/v0.2.0
 ```
 
 Start `agy` and activate the terminal status line in one step (hot-reloads immediately, no restart needed):
