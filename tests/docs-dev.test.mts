@@ -65,6 +65,7 @@ void describe('docs preview helpers', () => {
 
   void it('blocks traversal, dotfiles, and source code paths in resolveDocsAssetPath', () => {
     assert.equal(resolveDocsAssetPath(REPO_ROOT, '/').kind, 'ok');
+    assert.equal(resolveDocsAssetPath(REPO_ROOT, '/assets/logo.png').kind, 'ok');
     assert.equal(resolveDocsAssetPath(REPO_ROOT, '/assets/logo.svg').kind, 'ok');
     assert.equal(resolveDocsAssetPath(REPO_ROOT, '/docs/architecture.md').kind, 'ok');
     assert.equal(resolveDocsAssetPath(REPO_ROOT, '/../package.json').kind, 'forbidden');
@@ -93,11 +94,15 @@ void describe('startDocsDevServer', async () => {
       assert.match(home.contentType, /^text\/html/);
       assert.ok(home.body.includes('<h1 id="agy-hud">agy-hud</h1>'));
       assert.ok(home.body.includes('<h2 id="install">Install</h2>'));
-      assert.ok(home.body.includes('src="assets/logo.svg"'));
+      assert.ok(home.body.includes('src="assets/logo.png"'));
 
       const zh = await httpGetText(`${server.url}README.zh-CN.md`);
       assert.equal(zh.status, 200);
       assert.ok(zh.body.includes('<h2 id="安装">安装</h2>'));
+
+      const logoPng = await httpGetText(`${server.url}assets/logo.png`);
+      assert.equal(logoPng.status, 200);
+      assert.match(logoPng.contentType, /^image\/png/);
 
       const logo = await httpGetText(`${server.url}assets/logo.svg`);
       assert.equal(logo.status, 200);

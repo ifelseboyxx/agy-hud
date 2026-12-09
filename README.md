@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo.svg" width="84" alt="agy-hud logo">
+<img src="assets/logo.png" width="84" alt="agy-hud logo">
 
 # agy-hud
 
@@ -14,7 +14,7 @@ Model, readable quotas, throughput, enhanced Git diff stats, USD/CNY cost, activ
 ![Zero Runtime Deps](https://img.shields.io/badge/runtime%20deps-0-22D3EE)
 [![Stars](https://img.shields.io/github/stars/ifelseboyxx/agy-hud)](https://github.com/ifelseboyxx/agy-hud/stargazers)
 
-[Install](#install) · [What you see](#what-you-see) · [Overflow inspector](#overflow-inspector) · [Configure](#configure) · [Uninstall](#uninstall) · [简体中文](README.zh-CN.md)
+[Install](#install) · [What you see](#what-you-see) · [Overflow inspector](#overflow-inspector) · [Configure](#configure) · [Uninstall](#uninstall) · [Companion](#companion-tool) · [简体中文](README.zh-CN.md)
 
 <img src="assets/preview.png" width="100%" alt="agy-hud live terminal statusline below the Antigravity CLI prompt showing mode, model, git branch, swarm count, performance capsule, context bar, quotas, tools, skills, MCP servers, and todos">
 <br>
@@ -294,6 +294,23 @@ pnpm validate:plugin # run official agy plugin validate --json check (requires a
 `pnpm verify` runs `oxlint --type-aware --deny-warnings`, `oxfmt --check`, `tsc --noEmit`, `pnpm build` (Vite 8 + Rolldown), isolated `node --test` suites, and repository architecture + Marketplace manifest guardrails.
 
 To test against an isolated home directory without touching your live Antigravity setup, set `GEMINI_CLI_HOME=<tmp>` and `GEMINI_HOME=<tmp>/.gemini` together with `--target <tmp-plugin-dir>`.
+
+## Companion Tool
+
+Switching between multiple Google Antigravity accounts across `agy` CLI and Antigravity App? Pair `agy-hud` with **[`agy-switch`](https://github.com/ifelseboyxx/agy-switch)** — built by the same author with the same **zero-runtime-dependency, local-first** safety standard:
+
+- **What it adds**: Atomic OS-keyring-backed multi-account switching (`agy-switch` interactive TUI and one-keystroke `agy-switch -` toggle) with zero third-party OAuth secrets, zero API proxying, and zero plaintext tokens on disk.
+- **Automatic synergy with `agy-hud`**: `agy-switch` passively reads your local `agy-hud` quota snapshots at 0 ms with zero extra calls, remembering each account's 5h/7d remaining quotas and computing expired reset windows offline right inside the switcher.
+- **Install**:
+
+```bash
+# Homebrew (macOS / Linux)
+brew tap ifelseboyxx/agy-switch https://github.com/ifelseboyxx/agy-switch
+brew install agy-switch
+
+# Or one-line script
+curl -fsSL https://raw.githubusercontent.com/ifelseboyxx/agy-switch/main/scripts/install.sh | sh
+```
 
 ## License
 
