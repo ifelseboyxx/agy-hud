@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.2.1] - 2026-12-09
+
+### Highlights
+
+- Propagate a shared per-frame `deadlineMs` render budget (`400 ms` default on POSIX, `1000 ms` on Windows) across Git status collection, process ancestor detection, session telemetry reads, snapshot envelope lock waits, and orphan cleanup so expired frames degrade cleanly using warm caches without spawning extra subprocesses or poisoning degraded caches.
+- Harden read-only SQLite WAL snapshots to open isolated temp copies strictly with `{ readOnly: true }`, abort `256 KiB` copy loops immediately on deadline expiry without retrying, and reclaim orphaned `os.tmpdir()/agy-hud-rodb-*` directories via a throttled, bounded sweep (`agy_hud_rodb_sweep.json`, 5 min interval, 10 min grace, `lstat` directory + POSIX uid verified).
+- Refresh project logo assets (`assets/logo.png` and `assets/logo.svg`) and document the `agy-switch` companion tool in `README.md` / `README.zh-CN.md`.
+
+### Fixed
+
+- **hud**: enforce shared render deadline and harden readonly SQLite snapshots ([41459c5](https://github.com/ifelseboyxx/agy-hud/commit/41459c53e69426a08609c31dc88900c905785ff7))
+
 ## [v0.2.0] - 2026-12-07
 
 ### Highlights
@@ -93,7 +105,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Configuration, Profiles & Safe Installer (`dist/cli.mjs`, `scripts/install.mjs`)**: Interactive two-tier `configure -i` TUI, deterministic offline `preview`, sanitized `export-profile` / `import-profile`, unified `/hud` skill, read-only `doctor` CLI storage health diagnostics, ownership-gated `wire` / `unwire` / `--purge`, and atomic rollback on failure.
 - **Zero-Build Distribution & Release Pipeline**: Standalone 5-file `dist/` build with `100755` executable modes, `pnpm dist:check`, `pnpm validate:plugin`, and zero-dependency `pnpm release` workflow (`prepare` / `tag` / `notes`).
 
-[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.2.1...HEAD
+[v0.2.1]: https://github.com/ifelseboyxx/agy-hud/compare/v0.2.0...v0.2.1
 [v0.2.0]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.5...v0.2.0
 [v0.1.5]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.4...v0.1.5
 [v0.1.4]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.3...v0.1.4
