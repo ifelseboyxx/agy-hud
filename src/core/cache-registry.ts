@@ -1,6 +1,8 @@
 export const STATUSLINE_BACKUP_FILE: string = 'agy-hud-statusline-backup.json';
 export const PROC_CACHE_FILE: string = 'agy_hud_proc.json';
 export const SESSIONS_CACHE_FILE: string = 'agy_hud_sessions.json';
+export const RODB_SWEEP_CACHE_FILE: string = 'agy_hud_rodb_sweep.json';
+export const READONLY_DB_TEMP_PREFIX: string = 'agy-hud-rodb-';
 export const TELEMETRY_CACHE_VERSION: number = 4;
 // Back-compat (v0.1.2): retain v3 telemetry caches as fallback-only until v0.2.0 so pre-upgrade caches never
 // short-circuit fresh/settled DB reads after TokenBreakdown (1..10) and host byte-approx compaction changes.
@@ -26,7 +28,7 @@ const SCOPED_CACHE_KINDS = [
 ] as const;
 
 const SCOPED_CACHE_BODY = `agy_hud_(?:${SCOPED_CACHE_KINDS.join('|')})_.+\\.(?:json|md)`;
-const SINGLETON_CACHE_BODY = 'agy_hud_(?:proc|sessions)\\.json';
+const SINGLETON_CACHE_BODY = 'agy_hud_(?:proc|sessions|rodb_sweep)\\.json';
 const TMP_SUFFIX_BODY = '\\.tmp\\.\\d+\\.\\d+\\.[0-9a-f]{16}';
 const BACKUP_FILE_ESCAPED = STATUSLINE_BACKUP_FILE.replaceAll('.', '\\.');
 

@@ -23,6 +23,7 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
+import { READONLY_DB_TEMP_PREFIX } from '../core/cache-registry.ts';
 import { lstatIfPresentSync, readFdRange } from '../core/fs-utils.ts';
 
 const SQLITE_TIMEOUT_MS = 50;
@@ -57,6 +58,11 @@ interface WalPairSnapshot {
   db: FileVersionSnapshot | null;
   wal: FileVersionSnapshot | null;
 }
+
+type CopyFileResult =
+  | { readonly status: 'ok'; readonly bytes: bigint }
+  | { readonly status: 'aborted' }
+  | { readonly status: 'failed' };
 
 const requireModule = createRequire(import.meta.url);
 let cachedSqlite: typeof import('node:sqlite') | null | undefined;
@@ -134,33 +140,36 @@ function copyRegularFileNoFollowSync(
   destPath: string,
   expected: FileVersionSnapshot,
   maxBytes?: bigint,
-): bigint | null {
+  options?: ReadonlyDbOptions,
+): CopyFileResult {
   const opened = openRegularFileNoFollowSync(srcPath);
-  if (opened === null) return null;
+  if (opened === null) return { status: 'failed' };
   let dstFd: number | undefined;
   try {
     if (opened.stat.dev !== expected.dev || opened.stat.ino !== expected.ino) {
-      return null;
+      return { status: 'failed' };
     }
     if (maxBytes !== undefined && opened.stat.size > maxBytes) {
-      return null;
+      return { status: 'failed' };
     }
     const dstFlags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL;
     dstFd = openSync(destPath, dstFlags, TEMP_FILE_MODE);
     const chunk = Buffer.allocUnsafe(COPY_CHUNK_BYTES);
     let total = 0n;
     while (true) {
+      if (isDeadlineExceeded(options)) return { status: 'aborted' };
       const bytesRead = readSync(opened.fd, chunk, 0, chunk.length, null);
       if (bytesRead <= 0) break;
       total += BigInt(bytesRead);
       if (maxBytes !== undefined && total > maxBytes) {
-        return null;
+        return { status: 'failed' };
       }
+      if (isDeadlineExceeded(options)) return { status: 'aborted' };
       writeAllSync(dstFd, chunk, bytesRead);
     }
-    return total;
+    return { status: 'ok', bytes: total };
   } catch {
-    return null;
+    return { status: 'failed' };
   } finally {
     closeFdQuietly(dstFd);
     closeFdQuietly(opened.fd);
@@ -318,7 +327,7 @@ function resolveSnapshotLimits(options?: ReadonlyDbOptions): {
 }
 
 function withTempSnapshotDir<T>(fn: (tmpDbPath: string) => T): T {
-  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'agy-hud-rodb-'));
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), READONLY_DB_TEMP_PREFIX));
   try {
     return fn(path.join(tmpDir, 'snapshot.db'));
   } finally {
@@ -330,14 +339,15 @@ function readViaTempWalSnapshot<T>(
   dbPath: string,
   reader: (db: DatabaseSync) => T,
   options?: ReadonlyDbOptions,
-): { status: 'ok'; value: T } | { status: 'no-wal' } | { status: 'failed' } {
+): { status: 'ok'; value: T } | { status: 'no-wal' } | { status: 'aborted' } | { status: 'failed' } {
   const sqlite = getSqliteModule();
   if (sqlite === null) return { status: 'failed' };
   const walPath = `${dbPath}-wal`;
   const { maxAttempts, maxCopyBytes } = resolveSnapshotLimits(options);
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    if (isDeadlineExceeded(options) || !isSafeSqlitePath(dbPath)) return { status: 'failed' };
+    if (isDeadlineExceeded(options)) return { status: 'aborted' };
+    if (!isSafeSqlitePath(dbPath)) return { status: 'failed' };
     const before = captureWalPairSnapshot(dbPath, walPath);
     if (before.db === null) return { status: 'failed' };
     if (before.wal === null) {
@@ -349,43 +359,47 @@ function readViaTempWalSnapshot<T>(
     if (before.db.size + before.wal.size > maxCopyBytes) {
       return { status: 'failed' };
     }
-    if (isDeadlineExceeded(options)) return { status: 'failed' };
+    if (isDeadlineExceeded(options)) return { status: 'aborted' };
 
     try {
-      const outcome = withTempSnapshotDir<{ status: 'ok'; value: T } | { status: 'retry' } | { status: 'failed' }>(
-        (tmpDbPath) => {
-          let db: DatabaseSync | null = null;
-          try {
-            const copiedDb = copyRegularFileNoFollowSync(dbPath, tmpDbPath, before.db!, maxCopyBytes);
-            if (copiedDb === null) return { status: 'retry' };
-            options?.onAfterMainCopy?.(attempt);
-            if (isDeadlineExceeded(options)) return { status: 'failed' };
-            const copiedWal = copyRegularFileNoFollowSync(
-              walPath,
-              `${tmpDbPath}-wal`,
-              before.wal!,
-              maxCopyBytes - copiedDb,
-            );
-            if (copiedWal === null) return { status: 'retry' };
+      const outcome = withTempSnapshotDir<
+        { status: 'ok'; value: T } | { status: 'retry' } | { status: 'aborted' } | { status: 'failed' }
+      >((tmpDbPath) => {
+        let db: DatabaseSync | null = null;
+        try {
+          const copiedDb = copyRegularFileNoFollowSync(dbPath, tmpDbPath, before.db!, maxCopyBytes, options);
+          if (copiedDb.status === 'aborted') return { status: 'aborted' };
+          if (copiedDb.status === 'failed') return { status: 'retry' };
+          options?.onAfterMainCopy?.(attempt);
+          if (isDeadlineExceeded(options)) return { status: 'aborted' };
+          const copiedWal = copyRegularFileNoFollowSync(
+            walPath,
+            `${tmpDbPath}-wal`,
+            before.wal!,
+            maxCopyBytes - copiedDb.bytes,
+            options,
+          );
+          if (copiedWal.status === 'aborted') return { status: 'aborted' };
+          if (copiedWal.status === 'failed') return { status: 'retry' };
 
-            const after = captureWalPairSnapshot(dbPath, walPath);
-            if (
-              !isWalPairSnapshotEqual(before, after) ||
-              copiedDb !== before.db!.size ||
-              copiedWal !== before.wal!.size
-            ) {
-              return { status: 'retry' };
-            }
-            if (isDeadlineExceeded(options) || !isSafeSqlitePath(dbPath)) return { status: 'failed' };
-
-            db = new sqlite.DatabaseSync(tmpDbPath, { timeout: SQLITE_TIMEOUT_MS });
-            db.prepare('PRAGMA schema_version').get();
-            return { status: 'ok', value: reader(db) };
-          } finally {
-            closeDbQuietly(db);
+          const after = captureWalPairSnapshot(dbPath, walPath);
+          if (
+            !isWalPairSnapshotEqual(before, after) ||
+            copiedDb.bytes !== before.db!.size ||
+            copiedWal.bytes !== before.wal!.size
+          ) {
+            return { status: 'retry' };
           }
-        },
-      );
+          if (isDeadlineExceeded(options)) return { status: 'aborted' };
+          if (!isSafeSqlitePath(dbPath)) return { status: 'failed' };
+
+          db = new sqlite.DatabaseSync(tmpDbPath, { readOnly: true, timeout: SQLITE_TIMEOUT_MS });
+          db.prepare('PRAGMA schema_version').get();
+          return { status: 'ok', value: reader(db) };
+        } finally {
+          closeDbQuietly(db);
+        }
+      });
       if (outcome.status !== 'retry') return outcome;
     } catch {
       // Retry if the live writer checkpointed or rotated WAL mid-copy.
@@ -413,12 +427,13 @@ function readViaTempImmutableSnapshot<T>(
         (tmpDbPath) => {
           let db: DatabaseSync | null = null;
           try {
-            const copiedDb = copyRegularFileNoFollowSync(dbPath, tmpDbPath, before, maxCopyBytes);
-            if (copiedDb === null) {
+            const copiedDb = copyRegularFileNoFollowSync(dbPath, tmpDbPath, before, maxCopyBytes, options);
+            if (copiedDb.status === 'aborted') return { status: 'failed' };
+            if (copiedDb.status === 'failed') {
               return isSafeSqlitePath(dbPath) ? { status: 'retry' } : { status: 'failed' };
             }
             const after = captureFileVersion(dbPath, SQLITE_HEADER_BYTES, 0);
-            if (!isFileVersionEqual(before, after) || copiedDb !== before.size) {
+            if (!isFileVersionEqual(before, after) || copiedDb.bytes !== before.size) {
               return { status: 'retry' };
             }
             if (isDeadlineExceeded(options) || !isSafeSqlitePath(dbPath)) return { status: 'failed' };
@@ -451,6 +466,9 @@ export function withReadonlyDb<T>(
     const snap = readViaTempWalSnapshot(dbPath, reader, options);
     if (snap.status === 'ok') {
       return snap.value;
+    }
+    if (snap.status === 'aborted') {
+      return null;
     }
     if (
       snap.status === 'failed' &&

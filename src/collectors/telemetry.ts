@@ -36,7 +36,7 @@ const STEP_IN_BATCH_SIZE = 200;
 const STEP_STATUS_CANCELED = 6;
 const MAX_STEP_METADATA_TOTAL_BYTES = 16 * 1024 * 1024;
 const MAX_TELEMETRY_DB_COPY_BYTES = 128 * 1024 * 1024;
-const TELEMETRY_DB_DEADLINE_MS = 250;
+export const TELEMETRY_DB_DEADLINE_MS: number = 250;
 
 export interface LoadSessionTelemetryOptions {
   readonly settledHint?: boolean;
@@ -453,6 +453,7 @@ export function loadSessionTelemetry(
   cliHome: string,
   data: StatusLineData,
   cliSettings?: CliSettings,
+  options?: LoadSessionTelemetryOptions,
 ): SessionTelemetry {
-  return loadSessionTelemetryFromRoot(cliHome, cliHome, resolveConversationId(data), data, cliSettings);
+  return loadSessionTelemetryFromRoot(cliHome, cliHome, resolveConversationId(data), data, cliSettings, options);
 }

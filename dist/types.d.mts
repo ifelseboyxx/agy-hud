@@ -409,4 +409,5 @@ export interface RenderHudOptions {
 	formatActivitySummaryTail?: (remainingCols: number) => string;
 	collectors?: HudCollectorOverrides;
 	env?: NodeJS.ProcessEnv;
+	deadlineMs?: number;
 }
