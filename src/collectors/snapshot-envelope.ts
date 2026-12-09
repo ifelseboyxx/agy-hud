@@ -81,6 +81,7 @@ export interface WriteSnapshotEnvelopeOptions {
   baselineEnvelope?: SnapshotEnvelope | null;
   baselinePidMarker?: ActivePidMarker | null;
   rejectSuperseded?: boolean;
+  lockTimeoutMs?: number;
 }
 
 export function isExitedCliProcess(envPid: number | null, livePid: number | null): boolean {
@@ -369,7 +370,7 @@ export function writeSnapshotEnvelope(
 
   try {
     if (lockPaths.length > 0) {
-      return withFileLocksSync(lockPaths, commitWrite, SNAPSHOT_HOT_PATH_LOCK_TIMEOUT_MS);
+      return withFileLocksSync(lockPaths, commitWrite, options?.lockTimeoutMs ?? SNAPSHOT_HOT_PATH_LOCK_TIMEOUT_MS);
     }
     return commitWrite();
   } catch {

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo.svg" width="84" alt="agy-hud logo">
+<img src="assets/logo.png" width="84" alt="agy-hud logo">
 
 # agy-hud
 
@@ -14,7 +14,7 @@
 ![Zero Runtime Deps](https://img.shields.io/badge/runtime%20deps-0-22D3EE)
 [![Stars](https://img.shields.io/github/stars/ifelseboyxx/agy-hud)](https://github.com/ifelseboyxx/agy-hud/stargazers)
 
-[安装](#安装) · [显示效果](#显示效果) · [溢出检视](#溢出检视) · [配置与自定义](#配置与自定义) · [卸载](#卸载) · [English](README.md)
+[安装](#安装) · [显示效果](#显示效果) · [溢出检视](#溢出检视) · [配置与自定义](#配置与自定义) · [卸载](#卸载) · [配套工具](#配套工具) · [English](README.md)
 
 <img src="assets/preview.png" width="100%" alt="Antigravity CLI 输入框下方的 agy-hud 实时状态栏，展示模式、模型、git 分支、Swarm 计数、性能指标、上下文进度条、配额、工具、Skills、MCP 与待办">
 <br>
@@ -67,7 +67,7 @@ Antigravity 在执行任务时，你往往想一眼看清当前模型与思考�
 agy plugin install https://github.com/ifelseboyxx/agy-hud
 
 # 或锁定到具体发布版本（仅支持单段 semver 标签，切勿向 agy plugin install 传入 .zip 压缩包）
-agy plugin install https://github.com/ifelseboyxx/agy-hud/tree/v0.2.0
+agy plugin install https://github.com/ifelseboyxx/agy-hud/tree/v0.2.1
 ```
 
 启动 `agy`，一步激活终端状态栏（热重载立即生效，无需重启）：
@@ -294,6 +294,23 @@ pnpm validate:plugin # 运行官方 agy plugin validate --json 校验（需要�
 `pnpm verify` 依次执行 `oxlint --type-aware --deny-warnings`、`oxfmt --check`、`tsc --noEmit`、`pnpm build`（Vite 8 + Rolldown）、隔离环境的 `node --test` 以及全仓架构与 Marketplace 清单守卫校验。
 
 如需在不触碰日常 Antigravity 环境的前提下隔离演练，可通过 `GEMINI_CLI_HOME=<临时目录>`、`GEMINI_HOME=<临时目录>/.gemini` 与 `--target <临时插件目录>` 指定沙箱路径。
+
+## 配套工具
+
+如果你手头有多个 Google Antigravity 账号需要在 `agy` CLI 与 Antigravity App 间频繁切换，推荐搭配同作者、同样坚守**零运行时依赖、本地安全边界**的 **[`agy-switch`](https://github.com/ifelseboyxx/agy-switch)** 一起使用：
+
+- **核心能力**：基于操作系统原生钥匙串的多账号原子切换工具（零闪烁交互面板 `agy-switch` 与一键切回上个账号 `agy-switch -`），零内置 OAuth 密钥、零 API 反代、零明文 Token 落盘。
+- **与 `agy-hud` 天然联动**：`agy-switch` 会以 0 延迟、零额外请求被动读取本机 `agy-hud` 配额快照，在切号面板中自动记住各账号的 5 小时 / 7 天剩余额度，并在重置时间过后纯离线自动推算为 `100% (reset)`。
+- **一键安装**：
+
+```bash
+# Homebrew（macOS / Linux）
+brew tap ifelseboyxx/agy-switch https://github.com/ifelseboyxx/agy-switch
+brew install agy-switch
+
+# 或单行脚本安装
+curl -fsSL https://raw.githubusercontent.com/ifelseboyxx/agy-switch/main/scripts/install.sh | sh
+```
 
 ## 许可证
 

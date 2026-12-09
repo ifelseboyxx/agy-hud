@@ -5,7 +5,7 @@ import { detectAgyFlags, detectAgyProcess } from './collectors/proc.ts';
 import { getSessionElapsedSeconds, readCliSettings, readHudConfig } from './collectors/settings.ts';
 import { readSnapshotEnvelope } from './collectors/snapshot-envelope.ts';
 import { readActivePidMarker, type ActivePidMarker } from './collectors/snapshot-pid-marker.ts';
-import { loadSessionTelemetry } from './collectors/telemetry.ts';
+import { loadSessionTelemetry, TELEMETRY_DB_DEADLINE_MS } from './collectors/telemetry.ts';
 import { lstatIfPresentSync, statIfPresentSync } from './core/fs-utils.ts';
 import { isFiniteNum, nonEmptyStr } from './core/guards.ts';
 import {
@@ -40,6 +40,26 @@ import type {
   RenderHudOptions,
   StatusLineData,
 } from './types.ts';
+
+const DEFAULT_POSIX_RENDER_BUDGET_MS = 400;
+const DEFAULT_WIN32_RENDER_BUDGET_MS = 1_000;
+const POSIX_PROC_RENDER_BUDGET_MS = 120;
+const WIN32_PROC_RENDER_BUDGET_MS = 800;
+
+function resolveRenderDeadlineMs(options?: RenderHudOptions): number {
+  if (options?.deadlineMs !== undefined) return options.deadlineMs;
+  const budgetMs = process.platform === 'win32' ? DEFAULT_WIN32_RENDER_BUDGET_MS : DEFAULT_POSIX_RENDER_BUDGET_MS;
+  return Date.now() + budgetMs;
+}
+
+function resolveSubBudgetDeadlineMs(renderDeadlineMs: number, maxSliceMs: number): number {
+  return Math.min(renderDeadlineMs, Date.now() + maxSliceMs);
+}
+
+function resolveProcDeadlineMs(renderDeadlineMs: number): number {
+  const maxSliceMs = process.platform === 'win32' ? WIN32_PROC_RENDER_BUDGET_MS : POSIX_PROC_RENDER_BUDGET_MS;
+  return resolveSubBudgetDeadlineMs(renderDeadlineMs, maxSliceMs);
+}
 
 function resolveRenderHudConfig(baseConfig: HudConfig, override?: Partial<HudConfig>): HudConfig {
   if (!override) {
@@ -85,6 +105,7 @@ function resolveHudGitInfo(
   options: RenderHudOptions | undefined,
   collectors: HudCollectorOverrides | undefined,
   nowMs: number,
+  deadlineMs: number,
 ): GitStatusInfo {
   if (options?.gitInfo !== undefined) {
     return options.gitInfo;
@@ -97,10 +118,11 @@ function resolveHudGitInfo(
   if (collectors?.detectGitStatus !== undefined) {
     return collectors.detectGitStatus(cliHome, curDir, data.vcs);
   }
-  return detectGitStatus(cliHome, curDir, data.vcs, { nowMs });
+  return detectGitStatus(cliHome, curDir, data.vcs, { nowMs, deadlineMs });
 }
 
 export function runHudRender(cliHome: string, data: StatusLineData, options?: RenderHudOptions): string[] {
+  const renderDeadlineMs = resolveRenderDeadlineMs(options);
   const baseConfig = readHudConfig(cliHome);
   const rawConfig = resolveRenderHudConfig(baseConfig, options?.hudConfig);
   const termWidth =
@@ -117,7 +139,10 @@ export function runHudRender(cliHome: string, data: StatusLineData, options?: Re
   let resolvedBypass = options?.bypass;
   let resolvedCliMode = options?.cliMode;
   if (convId !== null && options?.agyPid === undefined) {
-    const procInfo = detectAgyProcess(cliHome, { knownLiveAgyPid: existingEnvelope?.agyPid ?? null });
+    const procInfo = detectAgyProcess(cliHome, {
+      knownLiveAgyPid: existingEnvelope?.agyPid ?? null,
+      deadlineMs: resolveProcDeadlineMs(renderDeadlineMs),
+    });
     agyPid = procInfo.agyPid;
     resolvedBypass ??= procInfo.bypass;
     resolvedCliMode ??= procInfo.cliMode;
@@ -141,7 +166,9 @@ export function runHudRender(cliHome: string, data: StatusLineData, options?: Re
       : needTelemetry
         ? collectors?.loadSessionTelemetry !== undefined
           ? collectors.loadSessionTelemetry(cliHome, data)
-          : loadSessionTelemetry(cliHome, data, cliSettings)
+          : loadSessionTelemetry(cliHome, data, cliSettings, {
+              deadlineMs: resolveSubBudgetDeadlineMs(renderDeadlineMs, TELEMETRY_DB_DEADLINE_MS),
+            })
         : null;
 
   const effectiveData = normalizeEffectiveStatusData(data, telemetry);
@@ -175,14 +202,14 @@ export function runHudRender(cliHome: string, data: StatusLineData, options?: Re
   const osc8Target =
     convId !== null && canEmitOsc8Links(config, convId, env) ? resolveSnapshotMarkdownUri(cliHome, convId) : null;
   if (enabledLines.has('mode') && (resolvedBypass === undefined || resolvedCliMode === undefined)) {
-    const procFlags = detectAgyFlags(cliHome);
+    const procFlags = detectAgyFlags(cliHome, { deadlineMs: resolveProcDeadlineMs(renderDeadlineMs) });
     resolvedBypass ??= procFlags.bypass;
     resolvedCliMode ??= procFlags.cliMode;
   }
 
   const gitInfo =
     enabledLines.has('identity') && config.segments.git
-      ? resolveHudGitInfo(cliHome, effectiveData, options, collectors, nowMs)
+      ? resolveHudGitInfo(cliHome, effectiveData, options, collectors, nowMs, renderDeadlineMs)
       : null;
   const rawConvId = nonEmptyStr(effectiveData.conversation_id) ?? nonEmptyStr(effectiveData.session_id);
   const elapsedSeconds =
@@ -265,7 +292,9 @@ export function runHudRender(cliHome: string, data: StatusLineData, options?: Re
       osc8Target !== null && emittedOsc8Count >= 1 && telemetry === null && options?.telemetry === undefined
         ? collectors?.loadSessionTelemetry !== undefined
           ? collectors.loadSessionTelemetry(cliHome, effectiveData)
-          : loadSessionTelemetry(cliHome, effectiveData, snapshotCliSettings)
+          : loadSessionTelemetry(cliHome, effectiveData, snapshotCliSettings, {
+              deadlineMs: resolveSubBudgetDeadlineMs(renderDeadlineMs, TELEMETRY_DB_DEADLINE_MS),
+            })
         : telemetry;
     const snapshotAgents =
       osc8Target !== null && emittedOsc8Count >= 1 && agentsSummary === null && options?.agentsSummary === undefined
@@ -287,6 +316,7 @@ export function runHudRender(cliHome: string, data: StatusLineData, options?: Re
       costCurrency: config.costCurrency,
       usdToCnyRate: config.usdToCnyRate,
       nowMs,
+      deadlineMs: renderDeadlineMs,
     });
     if (osc8Target !== null && emittedOsc8Count >= 1 && !matResult.written) {
       let hasRegularMd = false;

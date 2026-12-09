@@ -5,7 +5,7 @@ import path from 'node:path';
 import { PROC_CACHE_FILE, PROC_LOCK_FILE } from '../core/cache-registry.ts';
 import { isPidAlive, withFileLocksSync } from '../core/file-lock.ts';
 import { PRIVATE_FILE_MODE, readRegularJsonObjectSync, writeJsonAtomicSync } from '../core/fs-utils.ts';
-import { isFiniteNum, isPlainObject } from '../core/guards.ts';
+import { isFiniteNum, isPlainObject, resolveRemainingBudgetMs } from '../core/guards.ts';
 import { resolveCliSubdirFile } from '../core/safe-path.ts';
 
 const MAX_ANCESTOR_HOPS = 8;
@@ -59,6 +59,7 @@ export interface DetectAgyProcessOptions {
   readWin32Ancestors?: (startPid: number) => AncestorProcSample[] | null;
   isAlive?: (pid: number) => boolean;
   nowMs?: number;
+  deadlineMs?: number;
 }
 
 interface CachedPpidEntry {
@@ -169,12 +170,12 @@ export function parseLinuxProcStat(raw: string): { comm: string; ppid: number } 
   return { comm, ppid: Number.parseInt(ppidRaw, 10) };
 }
 
-function readPosixPsSample(pid: number): AncestorProcSample | null {
+function readPosixPsSample(pid: number, timeoutMs: number = POSIX_PS_TIMEOUT_MS): AncestorProcSample | null {
   let output = '';
   try {
     output = execFileSync('ps', ['-o', 'ppid=,args=', '-p', String(pid)], {
       encoding: 'utf8',
-      timeout: POSIX_PS_TIMEOUT_MS,
+      timeout: timeoutMs,
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
   } catch {
@@ -187,7 +188,7 @@ function readPosixPsSample(pid: number): AncestorProcSample | null {
   return { pid, ppid, comm: '', args };
 }
 
-function readLinuxProcSample(pid: number): AncestorProcSample | null {
+function readLinuxProcSample(pid: number, timeoutMs: number = POSIX_PS_TIMEOUT_MS): AncestorProcSample | null {
   try {
     const statRaw = readFileSync(`/proc/${pid}/stat`, 'utf8');
     const parsed = parseLinuxProcStat(statRaw);
@@ -210,10 +211,13 @@ function readLinuxProcSample(pid: number): AncestorProcSample | null {
   } catch {
     // Fall back to ps when /proc is unavailable.
   }
-  return readPosixPsSample(pid);
+  return readPosixPsSample(pid, timeoutMs);
 }
 
-function readWin32AncestorsViaPowerShell(startPid: number): AncestorProcSample[] | null {
+function readWin32AncestorsViaPowerShell(
+  startPid: number,
+  timeoutMs: number = WIN32_PS_TIMEOUT_MS,
+): AncestorProcSample[] | null {
   if (!Number.isInteger(startPid) || startPid <= 1) return null;
   const script =
     `$p=${startPid};$r=@();for($i=0;$i -lt ${MAX_ANCESTOR_HOPS} -and $p -gt 1;$i++){` +
@@ -225,7 +229,7 @@ function readWin32AncestorsViaPowerShell(startPid: number): AncestorProcSample[]
   try {
     stdout = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
       encoding: 'utf8',
-      timeout: WIN32_PS_TIMEOUT_MS,
+      timeout: timeoutMs,
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
   } catch {
@@ -317,48 +321,51 @@ function matchSample(sample: AncestorProcSample): AgyProcessInfo | null {
   return { agyPid: sample.pid, bypass: extracted.bypass, cliMode: extracted.cliMode };
 }
 
-function walkAncestors(options: DetectAgyProcessOptions): AgyProcessInfo {
+function walkAncestors(options: DetectAgyProcessOptions): AgyProcessInfo | null {
   const platform = options.platform ?? process.platform;
   const startPid = options.startPid ?? process.ppid;
-  if (!Number.isInteger(startPid) || startPid <= 1) {
-    return { agyPid: null, bypass: false, cliMode: '' };
-  }
+  const deadlineMs = options.deadlineMs;
+  const empty: AgyProcessInfo = { agyPid: null, bypass: false, cliMode: '' };
+  if (!Number.isInteger(startPid) || startPid <= 1) return empty;
+  const expired = (): boolean => deadlineMs !== undefined && Date.now() >= deadlineMs;
 
   if (platform === 'win32') {
-    const winReader = options.readWin32Ancestors ?? readWin32AncestorsViaPowerShell;
-    const samples = winReader(startPid);
-    if (!samples) return { agyPid: null, bypass: false, cliMode: '' };
-    const limit = Math.min(samples.length, MAX_ANCESTOR_HOPS);
-    for (let i = 0; i < limit; i += 1) {
-      const sample = samples[i];
-      if (!sample) continue;
-      const matched = matchSample(sample);
+    const psTimeout = resolveRemainingBudgetMs(WIN32_PS_TIMEOUT_MS, deadlineMs);
+    if (psTimeout <= 0) return null;
+    const samples = options.readWin32Ancestors
+      ? options.readWin32Ancestors(startPid)
+      : readWin32AncestorsViaPowerShell(startPid, psTimeout);
+    if (!samples) return expired() ? null : empty;
+    for (let i = 0; i < Math.min(samples.length, MAX_ANCESTOR_HOPS); i += 1) {
+      const matched = samples[i] ? matchSample(samples[i]!) : null;
       if (matched !== null) return matched;
     }
-    return { agyPid: null, bypass: false, cliMode: '' };
+    return empty;
   }
 
-  const reader = options.readProc ?? (platform === 'linux' ? readLinuxProcSample : readPosixPsSample);
   let pid = startPid;
   const visited = new Set<number>();
-
-  for (let hop = 0; hop < MAX_ANCESTOR_HOPS; hop += 1) {
-    if (pid <= 1 || visited.has(pid)) break;
+  for (let hop = 0; hop < MAX_ANCESTOR_HOPS && pid > 1 && !visited.has(pid); hop += 1) {
+    const hopTimeout = resolveRemainingBudgetMs(POSIX_PS_TIMEOUT_MS, deadlineMs);
+    if (hopTimeout <= 0) return null;
     visited.add(pid);
-    const sample = reader(pid);
-    if (sample === null) break;
+    const sample = options.readProc
+      ? options.readProc(pid)
+      : platform === 'linux'
+        ? readLinuxProcSample(pid, hopTimeout)
+        : readPosixPsSample(pid, hopTimeout);
+    if (sample === null) return expired() ? null : empty;
     const matched = matchSample(sample);
     if (matched !== null) return matched;
     pid = sample.ppid;
   }
-
-  return { agyPid: null, bypass: false, cliMode: '' };
+  return empty;
 }
 
 export function findAncestorAgyPid(options: DetectAgyProcessOptions = {}): number | null {
   const checkAlive = options.isAlive ?? isPidAlive;
   const found = walkAncestors(options);
-  return found.agyPid !== null && checkAlive(found.agyPid) ? found.agyPid : null;
+  return found !== null && found.agyPid !== null && checkAlive(found.agyPid) ? found.agyPid : null;
 }
 
 function lookupProcCache(
@@ -436,21 +443,19 @@ export function detectAgyProcess(cliHome: string, options: DetectAgyProcessOptio
   if (cached !== null) return cached;
 
   const lockFile = cacheFile !== null ? resolveCliSubdirFile(cliHome, 'cache', PROC_LOCK_FILE) : null;
+  const fallbackInfo = (): AgyProcessInfo => ({ agyPid: knownLiveAgyPid, bypass: false, cliMode: '' });
   if (platform === 'win32') {
-    if (cacheFile === null || lockFile === null) {
-      return { agyPid: knownLiveAgyPid, bypass: false, cliMode: '' };
-    }
+    const winLockMs = resolveRemainingBudgetMs(PROC_CACHE_LOCK_TIMEOUT_MS, options.deadlineMs);
+    if (cacheFile === null || lockFile === null || winLockMs <= 0) return fallbackInfo();
     try {
       return withFileLocksSync(
         [lockFile],
         () => {
           const lockedCached = lookupProcCache(readProcCache(cacheFile), startPid, knownLiveAgyPid, checkAlive);
           if (lockedCached !== null) return lockedCached;
-          const rawDetected = walkAncestors(options);
-          const detected: AgyProcessInfo =
-            rawDetected.agyPid === null && knownLiveAgyPid !== null
-              ? { agyPid: knownLiveAgyPid, bypass: false, cliMode: '' }
-              : rawDetected;
+          const walked = walkAncestors(options);
+          if (walked === null) return fallbackInfo();
+          const detected = walked.agyPid === null && knownLiveAgyPid !== null ? fallbackInfo() : walked;
           try {
             persistProcCache(cacheFile, startPid, detected, checkAlive, nowMs);
           } catch {
@@ -458,29 +463,27 @@ export function detectAgyProcess(cliHome: string, options: DetectAgyProcessOptio
           }
           return detected;
         },
-        PROC_CACHE_LOCK_TIMEOUT_MS,
+        winLockMs,
       );
     } catch {
-      return { agyPid: knownLiveAgyPid, bypass: false, cliMode: '' };
+      return fallbackInfo();
     }
   }
 
-  const detected = walkAncestors(options);
-  if (cacheFile !== null && lockFile !== null) {
+  const walked = walkAncestors(options);
+  if (walked === null) return fallbackInfo();
+  const lockMs = resolveRemainingBudgetMs(PROC_CACHE_LOCK_TIMEOUT_MS, options.deadlineMs);
+  if (cacheFile !== null && lockFile !== null && lockMs > 0) {
     try {
-      withFileLocksSync(
-        [lockFile],
-        () => persistProcCache(cacheFile, startPid, detected, checkAlive, nowMs),
-        PROC_CACHE_LOCK_TIMEOUT_MS,
-      );
+      withFileLocksSync([lockFile], () => persistProcCache(cacheFile, startPid, walked, checkAlive, nowMs), lockMs);
     } catch {
       // Best-effort process cache write.
     }
   }
-  return detected;
+  return walked;
 }
 
-export function detectAgyFlags(cliHome: string): AgyProcFlags {
-  const info = detectAgyProcess(cliHome);
+export function detectAgyFlags(cliHome: string, options?: Pick<DetectAgyProcessOptions, 'deadlineMs'>): AgyProcFlags {
+  const info = detectAgyProcess(cliHome, options);
   return { bypass: info.bypass, cliMode: info.cliMode };
 }

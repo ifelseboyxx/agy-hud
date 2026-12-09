@@ -9,7 +9,7 @@ import {
   statIfPresentSync,
   writeBoundedPrivateJsonCache,
 } from '../core/fs-utils.ts';
-import { isFiniteNum, isPlainObject, nonEmptyStr } from '../core/guards.ts';
+import { isFiniteNum, isPlainObject, nonEmptyStr, resolveRemainingBudgetMs } from '../core/guards.ts';
 import { resolveCliSubdirFile } from '../core/safe-path.ts';
 import type { GitStatusInfo, StatusLineVcs } from '../types.ts';
 import {
@@ -45,6 +45,7 @@ export interface DetectGitStatusOptions {
   readonly nowMs?: number;
   readonly timeoutMs?: number;
   readonly maxBuffer?: number;
+  readonly deadlineMs?: number;
 }
 
 function readBoundedRegularMeta(filePath: string): string | null {
@@ -337,6 +338,59 @@ function cacheDegradedFallback(
   return fallback;
 }
 
+function populateGitDiffStats(
+  repoRoot: string,
+  statusStdout: string,
+  parsed: GitStatusInfo,
+  timeoutMs: number,
+  deadlineMs: number | undefined,
+  gitEnv: NodeJS.ProcessEnv,
+  maxBuffer: number | undefined,
+): boolean {
+  let partialDueToBudget = false;
+  const expired = (): boolean => deadlineMs !== undefined && Date.now() >= deadlineMs;
+  const hasTrackedChanges =
+    (parsed.staged ?? 0) > 0 ||
+    (parsed.modified ?? 0) > 0 ||
+    (parsed.deleted ?? 0) > 0 ||
+    (parsed.renamed ?? 0) > 0 ||
+    (parsed.conflicted ?? 0) > 0;
+
+  if (hasTrackedChanges) {
+    const baseTimeout = resolveRemainingBudgetMs(timeoutMs, deadlineMs);
+    const base = baseTimeout > 0 ? resolveDiffBase(repoRoot, statusStdout, baseTimeout, gitEnv) : null;
+    if (baseTimeout <= 0 || (base === null && expired())) {
+      partialDueToBudget = true;
+    } else if (base !== null) {
+      const diffTimeout = resolveRemainingBudgetMs(timeoutMs, deadlineMs);
+      const diffRes =
+        diffTimeout > 0
+          ? runGitCmd(repoRoot, ['diff', ...SAFE_GIT_DIFF_FLAGS, base, '--'], diffTimeout, gitEnv, { maxBuffer })
+          : null;
+      if (diffRes?.ok) {
+        const stats = parseDiffNumstat(diffRes.stdout);
+        parsed.diffAdded = stats.diffAdded;
+        parsed.diffDeleted = stats.diffDeleted;
+      } else if (diffTimeout <= 0 || expired()) {
+        partialDueToBudget = true;
+      }
+    }
+  }
+
+  if ((parsed.untracked ?? 0) > 0) {
+    const untrackedTimeout = resolveRemainingBudgetMs(timeoutMs, deadlineMs);
+    if (untrackedTimeout <= 0) return true;
+    const untrackedAdded = countUntrackedLines(
+      repoRoot,
+      extractUntrackedPaths(statusStdout),
+      Date.now() + untrackedTimeout,
+    );
+    if (untrackedAdded > 0) parsed.diffAdded = (parsed.diffAdded ?? 0) + untrackedAdded;
+    if (expired()) return true;
+  }
+  return partialDueToBudget;
+}
+
 export function detectGitStatus(
   cliHome: string | undefined,
   cwd: string | undefined,
@@ -350,6 +404,7 @@ export function detectGitStatus(
 
   const nowMs = options?.nowMs ?? Date.now();
   const timeoutMs = options?.timeoutMs ?? GIT_CMD_TIMEOUT_MS;
+  const deadlineMs = options?.deadlineMs;
   const maxBuffer = options?.maxBuffer;
   const headContent = readRawHeadContent(repo.gitDir);
   const indexStat = statGitIndex(repo.gitDir);
@@ -371,66 +426,53 @@ export function detectGitStatus(
     }
   }
 
-  const gitEnv = buildNeutralizedGitEnv(repo.repoRoot, buildSafeGitEnv(repo.repoRoot), timeoutMs);
-  if (gitEnv === null) {
-    return cacheDegradedFallback(cachePath, nowMs, headContent, indexStat, buildFallbackGitInfo(headContent, stdinVcs));
-  }
+  const failOrFallback = (): GitStatusInfo => {
+    const fb = buildFallbackGitInfo(headContent, stdinVcs);
+    return deadlineMs !== undefined && Date.now() >= deadlineMs
+      ? fb
+      : cacheDegradedFallback(cachePath, nowMs, headContent, indexStat, fb);
+  };
 
+  const envTimeout = resolveRemainingBudgetMs(timeoutMs, deadlineMs);
+  if (envTimeout <= 0) return buildFallbackGitInfo(headContent, stdinVcs);
+  const gitEnv = buildNeutralizedGitEnv(repo.repoRoot, buildSafeGitEnv(repo.repoRoot), envTimeout);
+  if (gitEnv === null) return failOrFallback();
+
+  const statusTimeout = resolveRemainingBudgetMs(timeoutMs, deadlineMs);
+  if (statusTimeout <= 0) return buildFallbackGitInfo(headContent, stdinVcs);
   let statusRes = runGitCmd(
     repo.repoRoot,
     ['status', '--porcelain=v2', '--branch', '--show-stash', '--untracked-files=all'],
-    timeoutMs,
+    statusTimeout,
     gitEnv,
     { maxBuffer },
   );
   if (!statusRes.ok && statusRes.errorCode === 'ENOBUFS') {
+    const retryTimeout = resolveRemainingBudgetMs(timeoutMs, deadlineMs);
+    if (retryTimeout <= 0) return buildFallbackGitInfo(headContent, stdinVcs);
     statusRes = runGitCmd(
       repo.repoRoot,
       ['status', '--porcelain=v2', '--branch', '--show-stash', '--untracked-files=normal'],
-      timeoutMs,
+      retryTimeout,
       gitEnv,
       { maxBuffer },
     );
   }
-  if (!statusRes.ok) {
-    return cacheDegradedFallback(cachePath, nowMs, headContent, indexStat, buildFallbackGitInfo(headContent, stdinVcs));
-  }
+  if (!statusRes.ok) return failOrFallback();
 
   const fallbackBranch = nonEmptyStr(stdinVcs?.branch) ?? parseBranchFromHeadContent(headContent);
   const parsed = parsePorcelainV2Status(statusRes.stdout, fallbackBranch);
-  const hasTrackedChanges =
-    (parsed.staged ?? 0) > 0 ||
-    (parsed.modified ?? 0) > 0 ||
-    (parsed.deleted ?? 0) > 0 ||
-    (parsed.renamed ?? 0) > 0 ||
-    (parsed.conflicted ?? 0) > 0;
+  const partialDueToBudget = populateGitDiffStats(
+    repo.repoRoot,
+    statusRes.stdout,
+    parsed,
+    timeoutMs,
+    deadlineMs,
+    gitEnv,
+    maxBuffer,
+  );
 
-  if (hasTrackedChanges) {
-    const base = resolveDiffBase(repo.repoRoot, statusRes.stdout, timeoutMs, gitEnv);
-    if (base !== null) {
-      const diffRes = runGitCmd(repo.repoRoot, ['diff', ...SAFE_GIT_DIFF_FLAGS, base, '--'], timeoutMs, gitEnv, {
-        maxBuffer,
-      });
-      if (diffRes.ok) {
-        const stats = parseDiffNumstat(diffRes.stdout);
-        parsed.diffAdded = stats.diffAdded;
-        parsed.diffDeleted = stats.diffDeleted;
-      }
-    }
-  }
-
-  if ((parsed.untracked ?? 0) > 0) {
-    const untrackedAdded = countUntrackedLines(
-      repo.repoRoot,
-      extractUntrackedPaths(statusRes.stdout),
-      Date.now() + timeoutMs,
-    );
-    if (untrackedAdded > 0) {
-      parsed.diffAdded = (parsed.diffAdded ?? 0) + untrackedAdded;
-    }
-  }
-
-  if (cachePath !== null) {
+  if (cachePath !== null && !partialDueToBudget) {
     const record: GitCacheRecord = {
       ts: nowMs,
       head: headContent,

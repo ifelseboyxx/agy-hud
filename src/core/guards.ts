@@ -56,3 +56,14 @@ export function formatRelativeAge(deltaMs: number): string {
   if (hr < 24) return `${hr}h ago`;
   return `${Math.floor(hr / 24)}d ago`;
 }
+
+export function resolveRemainingBudgetMs(
+  maxTimeoutMs: number,
+  deadlineMs?: number,
+  nowMs: number = Date.now(),
+): number {
+  if (deadlineMs === undefined) return maxTimeoutMs;
+  const remaining = Math.floor(deadlineMs - nowMs);
+  if (Number.isNaN(remaining) || remaining <= 0) return 0;
+  return Math.min(maxTimeoutMs, remaining);
+}

@@ -6,7 +6,11 @@
  */
 import { createHash } from 'node:crypto';
 
-import { SNAPSHOT_TTL_MS, sweepStaleSnapshotFiles } from './collectors/snapshot-cache-sweep.ts';
+import {
+  SNAPSHOT_TTL_MS,
+  sweepOrphanedReadonlyDbDirsIfDue,
+  sweepStaleSnapshotFiles,
+} from './collectors/snapshot-cache-sweep.ts';
 import {
   isEnvelopeWriteSuperseded,
   readSnapshotEnvelope,
@@ -28,7 +32,7 @@ import {
   touchRegularFileTimesSync,
   writeBufferAtomicSync,
 } from './core/fs-utils.ts';
-import { nonEmptyStr } from './core/guards.ts';
+import { nonEmptyStr, resolveRemainingBudgetMs } from './core/guards.ts';
 import { resolveCliSubdirFile, sanitizeSessionId } from './core/safe-path.ts';
 import { resolveMarkdownFileTargetLink, toSafeLocalFileUri } from './render/file-link.ts';
 import { renderSnapshotMarkdownWithDigest } from './render/osc8-markdown.ts';
@@ -93,6 +97,7 @@ export interface MaterializeSnapshotMarkdownOptions {
   costCurrency?: HudCostCurrency;
   usdToCnyRate?: number;
   nowMs?: number;
+  deadlineMs?: number;
 }
 
 export interface MaterializeSnapshotMarkdownResult {
@@ -205,12 +210,17 @@ export function materializeSnapshotMarkdownIfNeeded(
   const target = options.target;
 
   if (target === null || options.emittedOsc8Count < 1) {
+    const envLockMs = resolveRemainingBudgetMs(SNAPSHOT_HOT_PATH_LOCK_TIMEOUT_MS, options.deadlineMs);
     const envelope = writeSnapshotEnvelope(options.cliHome, options.data, options.agyPid, {
       nowMs,
       baselineEnvelope: options.existingEnvelope,
       baselinePidMarker: options.baselinePidMarker,
       rejectSuperseded: true,
+      lockTimeoutMs: envLockMs,
     });
+    if (envelope !== null) {
+      sweepOrphanedReadonlyDbDirsIfDue(options.cliHome, { deadlineMs: options.deadlineMs });
+    }
     return { written: false, mdDigest: prevDigest, sweptCount: 0, envelope };
   }
 
@@ -255,6 +265,7 @@ export function materializeSnapshotMarkdownIfNeeded(
     existingMdStat.isFile() &&
     prevDigest === mdDigest
   ) {
+    const envLockMs = resolveRemainingBudgetMs(SNAPSHOT_HOT_PATH_LOCK_TIMEOUT_MS, options.deadlineMs);
     if (nowMs - existingMdStat.mtimeMs >= SNAPSHOT_TTL_MS / 2) {
       touchRegularFileTimesSync(target.absPath, nowMs);
     }
@@ -263,7 +274,11 @@ export function materializeSnapshotMarkdownIfNeeded(
       baselineEnvelope: options.existingEnvelope,
       baselinePidMarker: options.baselinePidMarker,
       rejectSuperseded: true,
+      lockTimeoutMs: envLockMs,
     });
+    if (envelope !== null) {
+      sweepOrphanedReadonlyDbDirsIfDue(options.cliHome, { deadlineMs: options.deadlineMs });
+    }
     return { written: false, mdDigest, sweptCount: 0, envelope };
   }
 
@@ -290,7 +305,8 @@ export function materializeSnapshotMarkdownIfNeeded(
       return { written: false, mdDigest: currentEnvelope.mdDigest, sweptCount: 0, envelope: currentEnvelope };
     }
 
-    const sweptCount = sweepStaleSnapshotFiles(options.cliHome, nowMs, options.convId);
+    const hasSweepBudget = options.deadlineMs === undefined || Date.now() < options.deadlineMs;
+    const sweptCount = hasSweepBudget ? sweepStaleSnapshotFiles(options.cliHome, nowMs, options.convId) : 0;
     const origMdSnap = captureEntrySnapshotSync(target.absPath);
     try {
       writeBufferAtomicSync(target.absPath, markdown, PRIVATE_FILE_MODE);
@@ -328,8 +344,13 @@ export function materializeSnapshotMarkdownIfNeeded(
     return { written: true, mdDigest: envelope.mdDigest, sweptCount, envelope };
   };
 
+  const lockTimeoutMs = resolveRemainingBudgetMs(SNAPSHOT_HOT_PATH_LOCK_TIMEOUT_MS, options.deadlineMs);
   try {
-    return withFileLocksSync(lockPaths, publish, SNAPSHOT_HOT_PATH_LOCK_TIMEOUT_MS);
+    const published = withFileLocksSync(lockPaths, publish, lockTimeoutMs);
+    if (published.envelope !== null) {
+      sweepOrphanedReadonlyDbDirsIfDue(options.cliHome, { deadlineMs: options.deadlineMs });
+    }
+    return published;
   } catch {
     return { written: false, mdDigest: prevDigest, sweptCount: 0, envelope: options.existingEnvelope };
   }
