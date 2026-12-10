@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- **git**: honor host global/system gitconfig and XDG ignore files by default during Git status collection while neutralizing configured `filter.*`/`diff.*` command drivers (including `required=true`) under a 256-override `GIT_CONFIG_COUNT` fail-closed cap.
+
 ## [v0.2.1] - 2026-12-09
 
 ### Highlights
