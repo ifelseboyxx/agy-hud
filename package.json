@@ -1,6 +1,6 @@
 {
   "name": "agy-hud",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Native ANSI terminal HUD statusline and profile portability toolkit for Antigravity CLI, featuring live model, quota, telemetry metrics, and swarm roster chips.",
   "keywords": [
     "agy",
