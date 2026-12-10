@@ -6,6 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.2.2] - 2026-12-10
+
+### Highlights
+
+- Honor host global/system gitconfig and XDG ignore files during Git status collection while neutralizing configured `filter.*`/`diff.*` command drivers (including `required=true`) under a 256-override `GIT_CONFIG_COUNT` fail-closed cap.
+- Isolate live Git unit/integration tests from host `HOME`/`XDG_CONFIG_HOME` configs and verify symmetric 256-override pass and 257-override fail-closed boundary behavior.
+
+### Changed
+
+- **git**: honor host global/system gitconfig and XDG ignore files by default during Git status collection while neutralizing configured `filter.*`/`diff.*` command drivers (including `required=true`) under a 256-override `GIT_CONFIG_COUNT` fail-closed cap.
+
+### Fixed
+
+- **collectors**: honor host gitconfig with bounded driver neutralization and isolate git tests ([2a75a10](https://github.com/ifelseboyxx/agy-hud/commit/2a75a107d151d48b66e461a39124db86a6762368))
+
 ## [v0.2.1] - 2026-12-09
 
 ### Highlights
@@ -105,7 +120,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Configuration, Profiles & Safe Installer (`dist/cli.mjs`, `scripts/install.mjs`)**: Interactive two-tier `configure -i` TUI, deterministic offline `preview`, sanitized `export-profile` / `import-profile`, unified `/hud` skill, read-only `doctor` CLI storage health diagnostics, ownership-gated `wire` / `unwire` / `--purge`, and atomic rollback on failure.
 - **Zero-Build Distribution & Release Pipeline**: Standalone 5-file `dist/` build with `100755` executable modes, `pnpm dist:check`, `pnpm validate:plugin`, and zero-dependency `pnpm release` workflow (`prepare` / `tag` / `notes`).
 
-[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.2.2...HEAD
+[v0.2.2]: https://github.com/ifelseboyxx/agy-hud/compare/v0.2.1...v0.2.2
 [v0.2.1]: https://github.com/ifelseboyxx/agy-hud/compare/v0.2.0...v0.2.1
 [v0.2.0]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.5...v0.2.0
 [v0.1.5]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.4...v0.1.5

@@ -5,10 +5,14 @@ import path from 'node:path';
 import { getErrCode } from '../core/guards.ts';
 
 const GIT_CMD_MAX_BUFFER: number = 4 * 1024 * 1024;
+const MAX_NEUTRALIZED_CONFIG_ENTRIES = 256;
 const NULL_DEVICE: string = os.platform() === 'win32' ? 'NUL' : '/dev/null';
+// Cross-repo sync: driver neutralization pattern and cap stay aligned with claude-hud src/collectors/git.ts.
 const REPO_COMMAND_CONFIG_PATTERN = '^(filter|diff)\\..*\\.(clean|process|smudge|textconv|command)$';
+const FILTER_DRIVER_RE = /^filter\.(.+)\.(?:clean|process|smudge)$/;
 
 export const SAFE_GIT_CONFIG_ARGS: readonly string[] = [
+  '--no-pager',
   '--no-optional-locks',
   '-c',
   'core.fsmonitor=false',
@@ -27,6 +31,7 @@ export const SAFE_GIT_CONFIG_ARGS: readonly string[] = [
 ];
 
 export const SAFE_GIT_DIFF_FLAGS: readonly string[] = [
+  '--no-color',
   '--numstat',
   '--no-ext-diff',
   '--no-textconv',
@@ -34,22 +39,24 @@ export const SAFE_GIT_DIFF_FLAGS: readonly string[] = [
   '--ignore-submodules=all',
 ];
 
-const SAFE_GIT_ENV_KEYS: readonly string[] = [
+const SAFE_GIT_ENV_UPPER_KEYS = new Set([
   'PATH',
   'HOME',
   'USERPROFILE',
   'HOMEDRIVE',
   'HOMEPATH',
+  'XDG_CONFIG_HOME',
   'SYSTEMROOT',
-  'SystemRoot',
   'COMSPEC',
-  'ComSpec',
   'TMPDIR',
   'TEMP',
   'TMP',
   'LANG',
   'LC_ALL',
-];
+  'GIT_CONFIG_GLOBAL',
+  'GIT_CONFIG_SYSTEM',
+  'GIT_CONFIG_NOSYSTEM',
+]);
 
 export interface GitCmdResult {
   readonly ok: boolean;
@@ -63,15 +70,12 @@ export function buildSafeGitEnv(repoRoot: string, baseEnv: NodeJS.ProcessEnv = p
     GIT_TERMINAL_PROMPT: '0',
     GIT_NO_LAZY_FETCH: '1',
     GIT_ALLOW_PROTOCOL: '',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: NULL_DEVICE,
     GIT_ATTR_NOSYSTEM: '1',
     GIT_EXTERNAL_DIFF: '',
     GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(repoRoot)),
   };
-  for (const key of SAFE_GIT_ENV_KEYS) {
-    const val = baseEnv[key];
-    if (val !== undefined) {
+  for (const [key, val] of Object.entries(baseEnv)) {
+    if (val !== undefined && SAFE_GIT_ENV_UPPER_KEYS.has(key.toUpperCase())) {
       env[key] = val;
     }
   }
@@ -107,18 +111,24 @@ export function buildNeutralizedGitEnv(
   if (res.status === 1) return baseEnv;
   if (res.status !== 0) return null;
 
-  const keys = new Set<string>();
+  const overrides = new Map<string, string>();
   for (const entry of (res.stdout ?? '').split('\0')) {
     const key = entry.split('\n')[0]?.trim() ?? '';
-    if (key.length > 0) keys.add(key);
+    if (key.length === 0) continue;
+    overrides.set(key, '');
+    const filterMatch = FILTER_DRIVER_RE.exec(key);
+    if (filterMatch?.[1] !== undefined) {
+      overrides.set(`filter.${filterMatch[1]}.required`, 'false');
+    }
+    if (overrides.size > MAX_NEUTRALIZED_CONFIG_ENTRIES) return null;
   }
-  if (keys.size === 0) return baseEnv;
+  if (overrides.size === 0) return baseEnv;
 
   const nextEnv: NodeJS.ProcessEnv = { ...baseEnv };
   let idx = 0;
-  for (const key of keys) {
+  for (const [key, value] of overrides) {
     nextEnv[`GIT_CONFIG_KEY_${String(idx)}`] = key;
-    nextEnv[`GIT_CONFIG_VALUE_${String(idx)}`] = '';
+    nextEnv[`GIT_CONFIG_VALUE_${String(idx)}`] = value;
     idx += 1;
   }
   nextEnv.GIT_CONFIG_COUNT = String(idx);

@@ -65,23 +65,28 @@ void test('commitlint 放行合法提交头并拦截缺失或非法 scope', asyn
   assert.notEqual(badRemovedMcp, 0);
 });
 
-void test('isolate-git-env 预加载清空继承的 GIT_* 变量', () => {
+void test('isolate-git-env 预加载清空继承的 GIT_* 变量并隔离宿主机全局/系统 gitconfig', () => {
+  const nullDevice = process.platform === 'win32' ? 'NUL' : '/dev/null';
   const res = spawnSync(
     process.execPath,
     [
       '--import',
       './scripts/lib/isolate-git-env.mts',
       '-e',
-      'process.stdout.write(JSON.stringify(Object.keys(process.env).filter((k) => k.startsWith("GIT_"))))',
+      'process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase().startsWith("GIT_")))))',
     ],
     {
       cwd: ROOT,
       env: { ...process.env, GIT_DIR: '/tmp/fake', GIT_CONFIG_PARAMETERS: "'core.bare=true'" },
       encoding: 'utf8',
+      timeout: 10_000,
     },
   );
   assert.equal(res.status, 0);
-  assert.equal(res.stdout, '[]');
+  assert.deepEqual(JSON.parse(res.stdout), {
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: nullDevice,
+  });
 });
 
 void test('tsconfig 覆盖校验拦截 CLI 漏收陷阱', (t) => {
