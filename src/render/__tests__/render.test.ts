@@ -120,10 +120,19 @@ void describe('render and hud-entry', () => {
         null,
       ),
     );
-    assert.ok(line2.includes('Context ████░░░░░░ 42% (420k/1M)'));
+    assert.ok(line2.includes('Context ████░░░░░░ 42%'));
+    assert.equal(line2.includes('(420k/1M)'), false);
     assert.ok(line2.includes('Claude/GPT 5h: 75% left (1h)'));
     assert.ok(line2.includes('Gemini 5h: 90% left (30m)'));
 
+    const capTel: SessionTelemetry = {
+      genCount: 2,
+      tps: null,
+      ttft: null,
+      cachePct: null,
+      ctxUsed: 420_000,
+      ctxMax: 1_000_000,
+    };
     const narrowLine2 = stripAnsi(
       buildUsageLine(
         {
@@ -136,7 +145,7 @@ void describe('render and hud-entry', () => {
           terminal_width: 90,
         },
         DEFAULT_HUD_CONFIG,
-        null,
+        capTel,
       ),
     );
     assert.ok(narrowLine2.includes('Claude/GPT 5h: 75% (1h)'));
@@ -369,11 +378,19 @@ void describe('render and hud-entry', () => {
       },
       terminal_width: 160,
     };
+    const telemetry: SessionTelemetry = {
+      genCount: 2,
+      tps: null,
+      ttft: null,
+      cachePct: null,
+      ctxUsed: 420_000,
+      ctxMax: 1_000_000,
+    };
     const narrowLines = formatHudLines({
       data,
       config: buildPresetConfig('minimal'),
       cliSettings: {},
-      telemetry: null,
+      telemetry,
       activity: null,
       agentsSummary: null,
       todos: null,
@@ -397,11 +414,19 @@ void describe('render and hud-entry', () => {
       },
       terminal_width: 160,
     };
+    const telemetry: SessionTelemetry = {
+      genCount: 2,
+      tps: null,
+      ttft: null,
+      cachePct: null,
+      ctxUsed: 420_000,
+      ctxMax: 1_000_000,
+    };
     const zeroWidthLines = formatHudLines({
       data,
       config: buildPresetConfig('minimal'),
       cliSettings: {},
-      telemetry: null,
+      telemetry,
       activity: null,
       agentsSummary: null,
       todos: null,

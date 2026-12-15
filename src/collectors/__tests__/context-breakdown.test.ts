@@ -162,7 +162,7 @@ void describe('extended TokenBreakdown groups (Subagents, Workflows, Plugins, Fl
     }
   });
 
-  void it('does not serve legacy v3 caches as fresh or settled hits when DB is readable and upgrades them to v4', () => {
+  void it('does not serve legacy v3 caches as fresh or settled hits when DB is readable and upgrades them to v5', () => {
     const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'agy-hud-bd-v3-upgrade-'));
     try {
       const cliHome = path.join(tmpRoot, '.gemini', 'antigravity-cli');
@@ -218,7 +218,7 @@ void describe('extended TokenBreakdown groups (Subagents, Workflows, Plugins, Fl
         { mode: 0o600 },
       );
 
-      // Even with settledHint and matching versionTag, legacy v3 must refresh from SQLite and upgrade to v4.
+      // Even with settledHint and matching versionTag, legacy v3 must refresh from SQLite and upgrade to v5.
       const tel = loadSessionTelemetryFromRoot(cliHome, cliHome, convId, { conversation_id: convId }, undefined, {
         settledHint: true,
       });
@@ -230,7 +230,7 @@ void describe('extended TokenBreakdown groups (Subagents, Workflows, Plugins, Fl
         settled?: boolean;
         tail?: { breakdown?: { system?: number; subagents?: number } };
       };
-      assert.equal(upgraded.v, 4);
+      assert.equal(upgraded.v, 5);
       assert.equal(upgraded.settled, true);
       assert.equal(upgraded.tail?.breakdown?.system, 3_310);
       assert.equal(upgraded.tail?.breakdown?.subagents, 689);

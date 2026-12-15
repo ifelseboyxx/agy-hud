@@ -290,7 +290,8 @@ export function touchRegularFileTimesSync(filePath: string, nowMs: number): void
   let fd: number | undefined;
   try {
     fd = openSync(filePath, flags);
-    if (fstatSync(fd).isFile()) {
+    const fdStat = fstatSync(fd);
+    if (fdStat.isFile() && fdStat.dev === preStat.dev && fdStat.ino === preStat.ino) {
       futimesSync(fd, stamp, stamp);
     }
   } catch {

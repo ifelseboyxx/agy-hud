@@ -1,7 +1,7 @@
 import { readFileSync, rmSync } from 'node:fs';
 
 import {
-  LEGACY_TELEMETRY_CACHE_VERSION,
+  LEGACY_TELEMETRY_CACHE_VERSIONS,
   subagentsCacheFileName,
   TELEMETRY_CACHE_VERSION,
   telemetryCacheFileName,
@@ -140,10 +140,11 @@ function isSubagentTelemetrySettledInCache(cacheCliHome: string, childConvId: st
   const telCachePath = resolveCliSubdirFile(cacheCliHome, 'cache', telemetryCacheFileName(safeChild));
   if (telCachePath === null) return false;
   const parsed = readRegularJsonObjectSync(telCachePath, 16 * 1024 * 1024, { requirePrivateMode: true });
-  // Back-compat (v0.1.2): recognize v3 settled subagent caches on cacheOnly hot path until v0.2.0.
+  // Back-compat (v0.1.2 / v0.2.2): recognize v3/v4 settled subagent caches on cacheOnly hot path until v0.3.0.
   return (
     parsed !== null &&
-    (parsed.v === TELEMETRY_CACHE_VERSION || parsed.v === LEGACY_TELEMETRY_CACHE_VERSION) &&
+    (parsed.v === TELEMETRY_CACHE_VERSION ||
+      (typeof parsed.v === 'number' && LEGACY_TELEMETRY_CACHE_VERSIONS.has(parsed.v))) &&
     parsed.settled === true
   );
 }

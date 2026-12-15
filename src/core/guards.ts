@@ -22,6 +22,14 @@ export function isFiniteNum(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+export function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function normalizePositiveSafeInt(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 ? value : null;
+}
+
 export function nonEmptyStr(value: unknown): string | undefined {
   if (typeof value !== 'string') {
     return undefined;

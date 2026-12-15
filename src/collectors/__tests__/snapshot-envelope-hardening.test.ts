@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import { DEFAULT_MAX_REGULAR_JSON_BYTES } from '../../core/fs-utils.ts';
 import { materializeSnapshotMarkdownIfNeeded, resolveSnapshotMarkdownUri } from '../../hud-snapshot-publish.ts';
+import { discoverSessions } from '../session-discovery.ts';
 import { sweepStaleSnapshotFiles } from '../snapshot-cache-sweep.ts';
 import { readSnapshotEnvelope, writeSnapshotEnvelope } from '../snapshot-envelope.ts';
 import { readActivePidMarker } from '../snapshot-pid-marker.ts';
@@ -194,5 +195,302 @@ void describe('snapshot-envelope temp cleanup, rollback exemption, and size budg
     const mdPath = path.join(cliHome, 'cache', `agy_hud_snapshot_${convId}.md`);
     assert.equal(existsSync(mdPath), true);
     assert.ok(readFileSync(mdPath, 'utf8').includes('Marker Failure Sync'));
+  });
+
+  void it('persists sanitized autoCompactOverride on v2 snapshot envelopes', () => {
+    const convId = 'cli-override-persist-1111';
+    const nowMs = Date.parse('2026-06-01T12:00:00Z');
+    const written = writeSnapshotEnvelope(
+      cliHome,
+      { conversation_id: convId, conversation_title: 'Override Session', cwd: wsDir },
+      8305,
+      { nowMs, autoCompactOverride: ' 300k ' },
+    );
+    assert.equal(written?.autoCompactOverride, '300K');
+    assert.equal(readSnapshotEnvelope(cliHome, convId)?.autoCompactOverride, '300K');
+  });
+
+  void it('ignores invalid autoCompactOverride strings on write while persisting a valid positive control', () => {
+    const nowMs = Date.parse('2026-06-01T12:00:00Z');
+    const valid = writeSnapshotEnvelope(
+      cliHome,
+      { conversation_id: 'cli-override-valid-1111', conversation_title: 'Valid', cwd: wsDir },
+      8306,
+      { nowMs, autoCompactOverride: '300K' },
+    );
+    assert.equal(valid?.autoCompactOverride, '300K');
+
+    const invalid = writeSnapshotEnvelope(
+      cliHome,
+      { conversation_id: 'cli-override-bad-1111', conversation_title: 'Invalid', cwd: wsDir },
+      8306,
+      { nowMs: nowMs + 1_000, autoCompactOverride: 'bad\x1b' },
+    );
+    assert.equal(invalid?.autoCompactOverride, undefined);
+    assert.equal(readSnapshotEnvelope(cliHome, 'cli-override-bad-1111')?.autoCompactOverride, undefined);
+  });
+
+  void it('bypasses the 30s throttle and rewrites immediately when autoCompactOverride changes or clears', () => {
+    const convId = 'cli-override-change-1111';
+    const pid = 8307;
+    const t0 = Date.parse('2026-06-01T12:00:00Z');
+    const data = { conversation_id: convId, conversation_title: 'Override Change', cwd: wsDir };
+
+    writeSnapshotEnvelope(cliHome, data, pid, { nowMs: t0, autoCompactOverride: '200K' });
+    assert.equal(readSnapshotEnvelope(cliHome, convId)?.autoCompactOverride, '200K');
+
+    const changed = writeSnapshotEnvelope(cliHome, data, pid, { nowMs: t0 + 5_000, autoCompactOverride: '300K' });
+    assert.equal(changed?.autoCompactOverride, '300K');
+    assert.equal(changed?.updatedAtMs, t0 + 5_000);
+    assert.equal(readSnapshotEnvelope(cliHome, convId)?.autoCompactOverride, '300K');
+
+    const cleared = writeSnapshotEnvelope(cliHome, data, pid, { nowMs: t0 + 10_000, autoCompactOverride: null });
+    assert.equal(cleared?.autoCompactOverride, undefined);
+    assert.equal(cleared?.updatedAtMs, t0 + 10_000);
+    assert.equal(readSnapshotEnvelope(cliHome, convId)?.autoCompactOverride, undefined);
+  });
+
+  void it('parses legacy v2 snapshot envelopes lacking the autoCompactOverride field', () => {
+    const convId = 'cli-legacy-v2-1111';
+    const legacyPath = path.join(cliHome, 'cache', `agy_hud_snapshot_${convId}.json`);
+    writeFileSync(
+      legacyPath,
+      JSON.stringify({
+        v: 2,
+        convId,
+        conversationTitle: 'Legacy V2',
+        agyPid: 8308,
+        cwd: wsDir,
+        workspaceCurrentDir: wsDir,
+        workspaceProjectDir: wsDir,
+        subagents: [],
+        taskCount: null,
+        agentState: null,
+        toolConfirmationPending: false,
+        nominalContextWindowSize: 1_048_576,
+        mdDigest: null,
+        updatedAtMs: 1_700_000_000_000,
+        heartbeatAtMs: 1_700_000_000_000,
+      }),
+      'utf8',
+    );
+
+    const parsed = readSnapshotEnvelope(cliHome, convId);
+    assert.ok(parsed !== null);
+    assert.equal(parsed.conversationTitle, 'Legacy V2');
+    assert.equal(parsed.autoCompactOverride, undefined);
+  });
+
+  void it('persists modelId alongside placeholder modelDisplayName on v2 snapshot envelopes', () => {
+    const convId = 'cli-model-id-persist-1111';
+    const nowMs = Date.parse('2026-06-01T12:00:00Z');
+    const written = writeSnapshotEnvelope(
+      cliHome,
+      {
+        conversation_id: convId,
+        conversation_title: 'Placeholder Model',
+        cwd: wsDir,
+        model: { display_name: 'MODEL_PLACEHOLDER_M999', id: '1035' },
+        context_window: { context_window_size: 1_048_576, used_percentage: 25 },
+      },
+      8309,
+      { nowMs },
+    );
+    assert.equal(written?.modelDisplayName, 'MODEL_PLACEHOLDER_M999');
+    assert.equal(written?.modelId, '1035');
+    assert.equal(readSnapshotEnvelope(cliHome, convId)?.modelId, '1035');
+  });
+
+  void it('drops fractional nominalContextWindowSize while persisting valid safe integer window sizes', () => {
+    const nowMs = Date.parse('2026-06-01T12:00:00Z');
+    const valid = writeSnapshotEnvelope(
+      cliHome,
+      {
+        conversation_id: 'cli-win-valid-1111',
+        conversation_title: 'Valid Window',
+        cwd: wsDir,
+        context_window: { context_window_size: 1_048_576, used_percentage: 25 },
+      },
+      8310,
+      { nowMs },
+    );
+    assert.equal(valid?.nominalContextWindowSize, 1_048_576);
+
+    const subOne = writeSnapshotEnvelope(
+      cliHome,
+      {
+        conversation_id: 'cli-win-sub1-1111',
+        conversation_title: 'Sub-1 Window',
+        cwd: wsDir,
+        context_window: { context_window_size: 0.5, used_percentage: 25 },
+      },
+      8310,
+      { nowMs: nowMs + 1_000 },
+    );
+    assert.equal(subOne?.nominalContextWindowSize, null);
+
+    const fractionalLarge = writeSnapshotEnvelope(
+      cliHome,
+      {
+        conversation_id: 'cli-win-frac-1111',
+        conversation_title: 'Fractional Window',
+        cwd: wsDir,
+        context_window: { context_window_size: 1_048_576.5, used_percentage: 25 },
+      },
+      8310,
+      { nowMs: nowMs + 2_000 },
+    );
+    assert.equal(fractionalLarge?.nominalContextWindowSize, null);
+  });
+
+  void it('persists non-Markdown-visible envelope updates inside lock even when mdDigest matches disk', () => {
+    const convId = 'cli-locked-env-update-1111';
+    const pid = 8311;
+    const t0 = Date.parse('2026-06-01T12:00:00Z');
+    const target = resolveSnapshotMarkdownUri(cliHome, convId);
+    assert.ok(target !== null);
+
+    const baseData = {
+      conversation_id: convId,
+      conversation_title: 'Same MD',
+      cwd: wsDir,
+      model: { display_name: 'Gemini 4 Hydrogen (High)' },
+    };
+    const first = materializeSnapshotMarkdownIfNeeded({
+      cliHome,
+      convId,
+      target,
+      emittedOsc8Count: 1,
+      data: baseData,
+      activity: null,
+      agentsSummary: null,
+      agyPid: pid,
+      transcriptStat: null,
+      existingEnvelope: null,
+      baselinePidMarker: null,
+      nowMs: t0,
+    });
+    assert.equal(first.written, true);
+    assert.equal(first.envelope?.autoCompactOverride, undefined);
+    assert.equal(first.envelope?.modelId, undefined);
+
+    const second = materializeSnapshotMarkdownIfNeeded({
+      cliHome,
+      convId,
+      target,
+      emittedOsc8Count: 1,
+      data: { ...baseData, model: { display_name: 'Gemini 4 Hydrogen (High)', id: '1525' } },
+      activity: null,
+      agentsSummary: null,
+      agyPid: pid,
+      transcriptStat: null,
+      existingEnvelope: null,
+      baselinePidMarker: null,
+      autoCompactOverride: '300K',
+      nowMs: t0 + 5_000,
+    });
+    assert.equal(second.written, false);
+    assert.equal(second.mdDigest, first.mdDigest);
+    assert.equal(second.envelope?.autoCompactOverride, '300K');
+    assert.equal(second.envelope?.modelId, '1525');
+    assert.equal(readSnapshotEnvelope(cliHome, convId)?.autoCompactOverride, '300K');
+    assert.equal(readSnapshotEnvelope(cliHome, convId)?.modelId, '1525');
+
+    const stale = materializeSnapshotMarkdownIfNeeded({
+      cliHome,
+      convId,
+      target,
+      emittedOsc8Count: 1,
+      data: baseData,
+      activity: null,
+      agentsSummary: null,
+      agyPid: pid,
+      transcriptStat: null,
+      existingEnvelope: null,
+      baselinePidMarker: null,
+      autoCompactOverride: '200K',
+      nowMs: t0 + 1_000,
+    });
+    assert.equal(stale.written, false);
+    assert.equal(readSnapshotEnvelope(cliHome, convId)?.autoCompactOverride, '300K');
+  });
+
+  void it('drops oversized model.id fields so envelope persistence stays within the 512 KiB byte budget', () => {
+    const convId = 'cli-oversized-model-id-1111';
+    const nowMs = Date.parse('2026-06-01T12:00:00Z');
+    const baseline = writeSnapshotEnvelope(
+      cliHome,
+      {
+        conversation_id: 'cli-normal-model-id-1111',
+        conversation_title: 'Normal Model',
+        cwd: wsDir,
+        model: { id: '1525' },
+      },
+      8312,
+      { nowMs },
+    );
+    assert.equal(baseline?.modelId, '1525');
+    assert.equal(baseline?.modelDisplayName, '1525');
+
+    const written = writeSnapshotEnvelope(
+      cliHome,
+      {
+        conversation_id: convId,
+        conversation_title: 'Oversized Model ID',
+        cwd: wsDir,
+        model: { id: 'x'.repeat(270_000) },
+      },
+      8312,
+      { nowMs: nowMs + 1_000 },
+    );
+    assert.ok(written !== null);
+    assert.equal(written.modelId, undefined);
+    assert.equal(written.modelDisplayName, undefined);
+    const reloaded = readSnapshotEnvelope(cliHome, convId);
+    assert.equal(reloaded?.conversationTitle, 'Oversized Model ID');
+  });
+
+  void it('rejects snapshot envelopes whose embedded convId mismatches the cache filename', () => {
+    const nowMs = Date.parse('2026-06-01T12:00:00Z');
+    const matchedId = 'cli-convid-match-1111';
+    writeSnapshotEnvelope(cliHome, { conversation_id: matchedId, conversation_title: 'Matched', cwd: wsDir }, 8313, {
+      nowMs,
+    });
+    assert.equal(readSnapshotEnvelope(cliHome, matchedId)?.convId, matchedId);
+
+    const fileId = 'cli-convid-file-2222';
+    const embeddedId = 'cli-convid-other-3333';
+    writeFileSync(
+      path.join(cliHome, 'cache', `agy_hud_snapshot_${fileId}.json`),
+      JSON.stringify({
+        v: 2,
+        convId: embeddedId,
+        conversationTitle: 'Spoofed',
+        agyPid: 8313,
+        cwd: wsDir,
+        workspaceCurrentDir: wsDir,
+        workspaceProjectDir: wsDir,
+        subagents: [],
+        taskCount: null,
+        agentState: null,
+        toolConfirmationPending: false,
+        nominalContextWindowSize: 1_048_576,
+        mdDigest: null,
+        updatedAtMs: nowMs,
+        heartbeatAtMs: nowMs,
+      }),
+      'utf8',
+    );
+
+    assert.equal(readSnapshotEnvelope(cliHome, fileId), null);
+    const sessions = discoverSessions({ cliHome, nowMs, isAlive: (pid) => pid === 8313 });
+    assert.equal(
+      sessions.some((s) => s.convId === matchedId),
+      true,
+    );
+    assert.equal(
+      sessions.some((s) => s.convId === fileId || s.convId === embeddedId),
+      false,
+    );
   });
 });

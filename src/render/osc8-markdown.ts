@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { aggregateActivityTools, mergeActivityAgents } from '../core/activity-aggregate.ts';
 import { resolveSessionCost } from '../core/cost-utils.ts';
-import { isFiniteNum, nonEmptyStr, selectNewestFirst } from '../core/guards.ts';
+import { nonEmptyStr, normalizePositiveSafeInt, selectNewestFirst } from '../core/guards.ts';
 import { resolveSnapshotQuotaBuckets } from '../core/quota-pace.ts';
 import { normalizeHostAgentState, resolveTurnPhase } from '../core/telemetry-error.ts';
 import { sanitizeTerminalLabel } from '../core/terminal-text.ts';
@@ -205,10 +205,7 @@ export function renderSnapshotMarkdownWithDigest(options: SnapshotMarkdownRender
   });
   if (quotaLine.length > 0) pushBoth(`- **Quota**: ${quotaLine}`);
 
-  const nominalWinSize =
-    isFiniteNum(data.context_window?.context_window_size) && data.context_window.context_window_size > 0
-      ? Math.trunc(data.context_window.context_window_size)
-      : null;
+  const nominalWinSize = normalizePositiveSafeInt(data.context_window?.context_window_size);
   for (const ctxLine of formatContextMarkdownLines(telemetry, nominalWinSize)) {
     pushBoth(ctxLine);
   }

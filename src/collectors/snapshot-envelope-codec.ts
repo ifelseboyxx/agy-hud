@@ -1,8 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 
+import { sanitizeAutoCompactOverrideRaw } from '../core/context-budget.ts';
 import { parseSnapshotCostRecord } from '../core/cost-utils.ts';
 import { DEFAULT_MAX_REGULAR_JSON_BYTES, serializeJsonBuffer } from '../core/fs-utils.ts';
-import { isFiniteNum, isPlainObject, nonEmptyStr } from '../core/guards.ts';
+import { isFiniteNum, isPlainObject, normalizePositiveSafeInt } from '../core/guards.ts';
+import { sanitizeBoundedModelInput } from '../core/model-names.ts';
 import { parseSnapshotQuotaRecord } from '../core/quota-pace.ts';
 import { sanitizeSessionId } from '../core/safe-path.ts';
 import { normalizeHostAgentState } from '../core/telemetry-error.ts';
@@ -13,6 +15,10 @@ import { parsePidSwitchSeq } from './snapshot-pid-marker.ts';
 
 export const ENVELOPE_VERSION = 2;
 const MAX_ENVELOPE_SUBAGENTS = 128;
+
+export function sanitizeEnvelopeModelField(raw: unknown): string | null {
+  return sanitizeBoundedModelInput(raw);
+}
 
 export function parseEnvelopeSubagents(raw: unknown): SubagentStdinItem[] {
   if (!Array.isArray(raw)) return [];
@@ -72,17 +78,13 @@ export function parseEnvelopeRecord(raw: Record<string, unknown>): SnapshotEnvel
   const mdDigest = typeof raw.mdDigest === 'string' ? raw.mdDigest : null;
   const agentState = normalizeHostAgentState(raw.agentState);
   const toolConfirmationPending = raw.toolConfirmationPending === true;
-  const modelDisplayName =
-    typeof raw.modelDisplayName === 'string'
-      ? (nonEmptyStr(sanitizeTerminalLabel(raw.modelDisplayName)) ?? null)
-      : null;
-  const nominalContextWindowSize =
-    isFiniteNum(raw.nominalContextWindowSize) && raw.nominalContextWindowSize > 0
-      ? Math.trunc(raw.nominalContextWindowSize)
-      : null;
+  const modelDisplayName = sanitizeEnvelopeModelField(raw.modelDisplayName);
+  const modelId = sanitizeEnvelopeModelField(raw.modelId);
+  const nominalContextWindowSize = normalizePositiveSafeInt(raw.nominalContextWindowSize);
   const stdinContextUsedPct = isFiniteNum(raw.stdinContextUsedPct)
     ? Math.max(0, Math.min(100, raw.stdinContextUsedPct))
     : null;
+  const autoCompactOverride = sanitizeAutoCompactOverrideRaw(raw.autoCompactOverride);
   const cost = parseSnapshotCostRecord(raw.cost);
   const quota = parseSnapshotQuotaRecord(raw.quota);
   const updatedAtMs =
@@ -108,8 +110,10 @@ export function parseEnvelopeRecord(raw: Record<string, unknown>): SnapshotEnvel
     agentState,
     toolConfirmationPending,
     ...(modelDisplayName !== null ? { modelDisplayName } : {}),
+    ...(modelId !== null ? { modelId } : {}),
     nominalContextWindowSize,
     ...(stdinContextUsedPct !== null ? { stdinContextUsedPct } : {}),
+    ...(autoCompactOverride !== null ? { autoCompactOverride } : {}),
     ...(cost !== null ? { cost } : {}),
     ...(quota !== null ? { quota } : {}),
     mdDigest,
@@ -131,8 +135,10 @@ export function isEnvelopeSemanticEqual(a: SnapshotEnvelope, b: SnapshotEnvelope
     (a.agentState ?? null) === (b.agentState ?? null) &&
     Boolean(a.toolConfirmationPending) === Boolean(b.toolConfirmationPending) &&
     (a.modelDisplayName ?? null) === (b.modelDisplayName ?? null) &&
+    (a.modelId ?? null) === (b.modelId ?? null) &&
     (a.nominalContextWindowSize ?? null) === (b.nominalContextWindowSize ?? null) &&
     (a.stdinContextUsedPct ?? null) === (b.stdinContextUsedPct ?? null) &&
+    (a.autoCompactOverride ?? null) === (b.autoCompactOverride ?? null) &&
     isDeepStrictEqual(a.cost ?? null, b.cost ?? null) &&
     isDeepStrictEqual(a.quota ?? null, b.quota ?? null) &&
     a.mdDigest === b.mdDigest &&

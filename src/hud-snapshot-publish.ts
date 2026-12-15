@@ -94,6 +94,7 @@ export interface MaterializeSnapshotMarkdownOptions {
   activity: TranscriptActivity | null;
   agentsSummary: AgentsSummary | null;
   telemetry?: SessionTelemetry | null;
+  autoCompactOverride?: string | null;
   costCurrency?: HudCostCurrency;
   usdToCnyRate?: number;
   nowMs?: number;
@@ -213,6 +214,7 @@ export function materializeSnapshotMarkdownIfNeeded(
     const envLockMs = resolveRemainingBudgetMs(SNAPSHOT_HOT_PATH_LOCK_TIMEOUT_MS, options.deadlineMs);
     const envelope = writeSnapshotEnvelope(options.cliHome, options.data, options.agyPid, {
       nowMs,
+      autoCompactOverride: options.autoCompactOverride,
       baselineEnvelope: options.existingEnvelope,
       baselinePidMarker: options.baselinePidMarker,
       rejectSuperseded: true,
@@ -271,6 +273,7 @@ export function materializeSnapshotMarkdownIfNeeded(
     }
     const envelope = writeSnapshotEnvelope(options.cliHome, options.data, options.agyPid, {
       nowMs,
+      autoCompactOverride: options.autoCompactOverride,
       baselineEnvelope: options.existingEnvelope,
       baselinePidMarker: options.baselinePidMarker,
       rejectSuperseded: true,
@@ -301,8 +304,22 @@ export function materializeSnapshotMarkdownIfNeeded(
     const lockedMdStat = lstatQuietSync(target.absPath);
     const hasRegularMd = lockedMdStat !== null && !lockedMdStat.isSymbolicLink() && lockedMdStat.isFile();
     const superseded = isEnvelopeWriteSuperseded(currentEnvelope, currentMarker, options.convId, nowMs, supersedeOpts);
-    if (currentEnvelope !== null && ((currentEnvelope.mdDigest === mdDigest && hasRegularMd) || superseded)) {
+    if (currentEnvelope !== null && superseded) {
       return { written: false, mdDigest: currentEnvelope.mdDigest, sweptCount: 0, envelope: currentEnvelope };
+    }
+    if (currentEnvelope !== null && currentEnvelope.mdDigest === mdDigest && hasRegularMd) {
+      if (lockedMdStat !== null && nowMs - lockedMdStat.mtimeMs >= SNAPSHOT_TTL_MS / 2) {
+        touchRegularFileTimesSync(target.absPath, nowMs);
+      }
+      const envelope = writeSnapshotEnvelope(options.cliHome, options.data, options.agyPid, {
+        nowMs,
+        mdDigest,
+        autoCompactOverride: options.autoCompactOverride,
+        skipPidLock: holdsPidLock,
+        skipSnapshotLock: true,
+        ...supersedeOpts,
+      });
+      return { written: false, mdDigest, sweptCount: 0, envelope };
     }
 
     const hasSweepBudget = options.deadlineMs === undefined || Date.now() < options.deadlineMs;
@@ -313,6 +330,7 @@ export function materializeSnapshotMarkdownIfNeeded(
     } catch {
       const envelope = writeSnapshotEnvelope(options.cliHome, options.data, options.agyPid, {
         nowMs,
+        autoCompactOverride: options.autoCompactOverride,
         skipPidLock: holdsPidLock,
         skipSnapshotLock: true,
         ...supersedeOpts,
@@ -325,6 +343,7 @@ export function materializeSnapshotMarkdownIfNeeded(
       envelope = writeSnapshotEnvelope(options.cliHome, options.data, options.agyPid, {
         nowMs,
         mdDigest,
+        autoCompactOverride: options.autoCompactOverride,
         skipPidLock: holdsPidLock,
         skipSnapshotLock: true,
         ...supersedeOpts,

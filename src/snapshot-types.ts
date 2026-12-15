@@ -67,8 +67,10 @@ export interface SnapshotEnvelope {
   agentState?: HostAgentState | null;
   toolConfirmationPending?: boolean;
   modelDisplayName?: string | null;
+  modelId?: string | null;
   nominalContextWindowSize?: number | null;
   stdinContextUsedPct?: number | null;
+  autoCompactOverride?: string | null;
   cost?: SnapshotCost | null;
   quota?: Record<string, SnapshotQuotaBucket> | null;
   mdDigest: string | null;

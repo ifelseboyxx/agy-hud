@@ -6,6 +6,7 @@ import { getSessionElapsedSeconds, readCliSettings, readHudConfig } from './coll
 import { readSnapshotEnvelope } from './collectors/snapshot-envelope.ts';
 import { readActivePidMarker, type ActivePidMarker } from './collectors/snapshot-pid-marker.ts';
 import { loadSessionTelemetry, TELEMETRY_DB_DEADLINE_MS } from './collectors/telemetry.ts';
+import { AUTO_COMPACT_OVERRIDE_ENV, sanitizeAutoCompactOverrideRaw } from './core/context-budget.ts';
 import { lstatIfPresentSync, statIfPresentSync } from './core/fs-utils.ts';
 import { isFiniteNum, nonEmptyStr } from './core/guards.ts';
 import {
@@ -150,6 +151,9 @@ export function runHudRender(cliHome: string, data: StatusLineData, options?: Re
   const baselinePidMarker: ActivePidMarker | null =
     convId !== null && agyPid !== null ? readActivePidMarker(cliHome, agyPid, nowMs) : null;
 
+  const env = options?.env ?? process.env;
+  const autoCompactOverride = sanitizeAutoCompactOverrideRaw(env[AUTO_COMPACT_OVERRIDE_ENV]);
+
   const hasIdentity = enabledLines.has('identity');
   const hasUsage = enabledLines.has('usage');
   const needTelemetry =
@@ -168,6 +172,7 @@ export function runHudRender(cliHome: string, data: StatusLineData, options?: Re
           ? collectors.loadSessionTelemetry(cliHome, data)
           : loadSessionTelemetry(cliHome, data, cliSettings, {
               deadlineMs: resolveSubBudgetDeadlineMs(renderDeadlineMs, TELEMETRY_DB_DEADLINE_MS),
+              autoCompactOverride,
             })
         : null;
 
@@ -198,7 +203,6 @@ export function runHudRender(cliHome: string, data: StatusLineData, options?: Re
         ? (collectors?.loadTodos ?? loadTodos)(cliHome, effectiveData)
         : null;
 
-  const env = options?.env ?? process.env;
   const osc8Target =
     convId !== null && canEmitOsc8Links(config, convId, env) ? resolveSnapshotMarkdownUri(cliHome, convId) : null;
   if (enabledLines.has('mode') && (resolvedBypass === undefined || resolvedCliMode === undefined)) {
@@ -294,6 +298,7 @@ export function runHudRender(cliHome: string, data: StatusLineData, options?: Re
           ? collectors.loadSessionTelemetry(cliHome, effectiveData)
           : loadSessionTelemetry(cliHome, effectiveData, snapshotCliSettings, {
               deadlineMs: resolveSubBudgetDeadlineMs(renderDeadlineMs, TELEMETRY_DB_DEADLINE_MS),
+              autoCompactOverride,
             })
         : telemetry;
     const snapshotAgents =
@@ -313,6 +318,7 @@ export function runHudRender(cliHome: string, data: StatusLineData, options?: Re
       activity,
       agentsSummary: snapshotAgents,
       telemetry: snapshotTelemetry,
+      autoCompactOverride,
       costCurrency: config.costCurrency,
       usdToCnyRate: config.usdToCnyRate,
       nowMs,

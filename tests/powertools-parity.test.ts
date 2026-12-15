@@ -365,21 +365,24 @@ void describe('3-surface powertools parity and read-only WAL contract', () => {
     })
       .map(stripAnsi)
       .join('\n');
-    assert.ok(hudEmpty.includes('398k/1M'), hudEmpty);
+    assert.ok(hudEmpty.includes('Context ████░░░░░░ 38%'), hudEmpty);
+    assert.equal(hudEmpty.includes('/1M'), false, hudEmpty);
 
     const mdEmpty = readFileSync(path.join(cliHome, 'cache', `agy_hud_snapshot_${convId}.md`), 'utf8');
-    assert.ok(mdEmpty.includes('Ctx 398k/1M (38%)'), mdEmpty);
+    assert.ok(mdEmpty.includes('Ctx 38%'), mdEmpty);
+    assert.equal(mdEmpty.includes('398k/1M'), false, mdEmpty);
+
+    const snapOpts = { cliHome, cwd: wsDir, nowMs, isAlive: (p: number) => p === 6260 };
+    const cliEmptyText = stripAnsi(runSnapshotCommand(['--session', convId, '--no-color'], snapOpts).output);
+    assert.ok(cliEmptyText.includes('Ctx 38%'), cliEmptyText);
+    assert.equal(cliEmptyText.includes('398k/1M'), false, cliEmptyText);
 
     const cliEmpty = JSON.parse(
-      runSnapshotCommand(['--session', convId, '--json'], {
-        cliHome,
-        cwd: wsDir,
-        nowMs,
-        isAlive: (p) => p === 6260,
-      }).output,
+      runSnapshotCommand(['--session', convId, '--json'], snapOpts).output,
     ) as ActivitySnapshot;
-    assert.equal(cliEmpty.telemetry.ctxMax, 1_048_576);
-    assert.equal(cliEmpty.telemetry.ctxUsed, Math.round(0.38 * 1_048_576));
+    assert.equal(cliEmpty.telemetry.ctxMax, null);
+    assert.equal(cliEmpty.telemetry.ctxUsed, null);
+    assert.equal(cliEmpty.telemetry.ctxPctFallback, 38);
 
     // 2. Seed settings-based Orchestrator (no protobuf exec enum) + active running GENERIC step + step-6 canceled retry
     writeFileSync(

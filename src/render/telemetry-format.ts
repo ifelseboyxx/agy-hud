@@ -1,5 +1,5 @@
 import { resolveEffectiveContextUsed } from '../core/context-breakdown.ts';
-import { isFiniteNum } from '../core/guards.ts';
+import { isFiniteNum, normalizePositiveSafeInt } from '../core/guards.ts';
 import type { SessionTelemetry, StatusLineContextWindow } from '../types.ts';
 import {
   BRIGHT_CYAN,
@@ -219,27 +219,11 @@ function clampContextPct(raw: number): number {
   return Math.min(100, Math.max(0, raw));
 }
 
-function resolveFallbackContextMax(
-  ctxObj: StatusLineContextWindow | undefined,
-  telemetry: SessionTelemetry | null | undefined,
-): number | null {
+function resolveAuthoritativeContextMax(telemetry: SessionTelemetry | null | undefined): number | null {
   if (telemetry?.ctxBudgetDegraded === true) {
     return null;
   }
-  const winSize = ctxObj?.context_window_size;
-  const preferTelemetry =
-    telemetry !== null &&
-    telemetry !== undefined &&
-    (telemetry.compacted === true || telemetry.genCount > 0) &&
-    isFiniteNum(telemetry.ctxMax) &&
-    telemetry.ctxMax > 0;
-  if (preferTelemetry) {
-    return Math.trunc(telemetry.ctxMax!);
-  }
-  if (isFiniteNum(winSize) && winSize > 0) {
-    return Math.trunc(winSize);
-  }
-  return isFiniteNum(telemetry?.ctxMax) && telemetry.ctxMax > 0 ? Math.trunc(telemetry.ctxMax) : null;
+  return normalizePositiveSafeInt(telemetry?.ctxMax);
 }
 
 export function resolveContextDisplay(
@@ -249,12 +233,18 @@ export function resolveContextDisplay(
   if (telemetry?.ctxBudgetDegraded === true) {
     return null;
   }
-  const maxTok = resolveFallbackContextMax(ctxObj, telemetry);
+  const maxTok = resolveAuthoritativeContextMax(telemetry);
   const effectiveUsed = resolveEffectiveContextUsed(telemetry);
 
-  if (telemetry?.compacted === true && isFiniteNum(telemetry.ctxUsed) && maxTok !== null && maxTok > 0) {
-    const usedTok = Math.trunc(telemetry.ctxUsed);
-    return { pct: clampContextPct((usedTok / maxTok) * 100), usedTok, maxTok, compacted: true };
+  if (telemetry?.compacted === true) {
+    if (isFiniteNum(telemetry.ctxUsed) && maxTok !== null && maxTok > 0) {
+      const usedTok = Math.trunc(telemetry.ctxUsed);
+      return { pct: clampContextPct((usedTok / maxTok) * 100), usedTok, maxTok, compacted: true };
+    }
+    if (isFiniteNum(telemetry.ctxPctFallback)) {
+      return { pct: clampContextPct(telemetry.ctxPctFallback), usedTok: null, maxTok: null, compacted: true };
+    }
+    return null;
   }
 
   if (
@@ -269,10 +259,14 @@ export function resolveContextDisplay(
     return { pct: clampContextPct((effectiveUsed / maxTok) * 100), usedTok, maxTok, compacted: false };
   }
 
-  const ctxPct = ctxObj?.used_percentage;
-  if (isFiniteNum(ctxPct)) {
-    const usedTok = maxTok !== null && maxTok > 0 ? Math.round((Math.max(0, ctxPct) / 100) * maxTok) : null;
-    return { pct: clampContextPct(ctxPct), usedTok, maxTok, compacted: false };
+  const rawPct = isFiniteNum(telemetry?.ctxPctFallback)
+    ? telemetry.ctxPctFallback
+    : isFiniteNum(ctxObj?.used_percentage)
+      ? ctxObj.used_percentage
+      : null;
+  if (rawPct !== null) {
+    const pct = clampContextPct(rawPct);
+    return { pct, usedTok: null, maxTok: null, compacted: false };
   }
 
   if (effectiveUsed !== null && maxTok !== null && maxTok > 0) {
@@ -300,6 +294,14 @@ export function formatContextCapacity(
   return `${GRAY}(${prefix}${fmtTokens(display.usedTok)}/${fmtTokens(display.maxTok)})${RESET}`;
 }
 
+export function formatCompactionBadge(telemetry: SessionTelemetry | null | undefined): string {
+  const count = normalizePositiveSafeInt(telemetry?.compaction?.count);
+  if (count === null) {
+    return '';
+  }
+  return `${GRAY}cmp:${YELLOW}${count}${RESET}`;
+}
+
 export interface FormattedTelemetryFields {
   readonly ctx: { readonly text: string; readonly pct: number } | null;
   readonly tpsText: string | null;
@@ -315,10 +317,15 @@ export function formatTelemetryFields(telemetry: SessionTelemetry | null | undef
   }
   let ctx: { readonly text: string; readonly pct: number } | null = null;
   const effectiveUsed = resolveEffectiveContextUsed(telemetry);
-  if (effectiveUsed !== null && isFiniteNum(telemetry.ctxMax) && telemetry.ctxMax > 0) {
-    const pct = Math.min(100, Math.round((effectiveUsed / telemetry.ctxMax) * 100));
+  const maxTok = resolveAuthoritativeContextMax(telemetry);
+  if (effectiveUsed !== null && maxTok !== null) {
+    const pct = Math.min(100, Math.round((effectiveUsed / maxTok) * 100));
     const tilde = telemetry.compacted === true ? '~' : '';
-    ctx = { text: `${tilde}${fmtTokens(effectiveUsed)}/${fmtTokens(telemetry.ctxMax)} (${pct}%)`, pct };
+    ctx = { text: `${tilde}${fmtTokens(effectiveUsed)}/${fmtTokens(maxTok)} (${pct}%)`, pct };
+  } else if (telemetry.ctxBudgetDegraded !== true && isFiniteNum(telemetry.ctxPctFallback)) {
+    const pct = clampContextPct(telemetry.ctxPctFallback);
+    const pctText = pct > 0 && pct < 1 ? `${pct.toFixed(1)}%` : `${Math.round(pct)}%`;
+    ctx = { text: pctText, pct };
   }
 
   let tpsText: string | null = isFiniteNum(telemetry.tps) && telemetry.tps > 0 ? formatTpsText(telemetry.tps) : null;

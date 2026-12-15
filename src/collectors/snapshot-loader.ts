@@ -37,14 +37,21 @@ export function loadActivitySnapshot(session: SessionRecord, options: LoadActivi
 
   const cliSettings = readCliSettings(session.dataRoot);
   const fallbackCliModel = readCliFallbackModel(session.dataRoot);
-  const hostModelDisplay =
-    nonEmptyStr(session.envelope?.modelDisplayName) ?? nonEmptyStr(scanned.lastModel) ?? nonEmptyStr(fallbackCliModel);
+  const hostModelDisplay = nonEmptyStr(session.envelope?.modelDisplayName);
+  const hostModelId = nonEmptyStr(session.envelope?.modelId);
   const envWinSize = session.envelope?.nominalContextWindowSize;
   const envUsedPct = session.envelope?.stdinContextUsedPct;
   const syntheticData: StatusLineData = {
     conversation_id: session.convId,
     conversation_title: session.title,
-    ...(hostModelDisplay !== undefined ? { model: { display_name: hostModelDisplay } } : {}),
+    ...(hostModelDisplay !== undefined || hostModelId !== undefined
+      ? {
+          model: {
+            ...(hostModelDisplay !== undefined ? { display_name: hostModelDisplay } : {}),
+            ...(hostModelId !== undefined ? { id: hostModelId } : {}),
+          },
+        }
+      : {}),
     ...(envWinSize != null || envUsedPct != null
       ? {
           context_window: {
@@ -68,6 +75,7 @@ export function loadActivitySnapshot(session: SessionRecord, options: LoadActivi
     session.convId,
     syntheticData,
     cliSettings,
+    { autoCompactOverride: session.envelope?.autoCompactOverride ?? null },
   );
   const agentsSummary = collectAgentsSummary(session.dataRoot, syntheticData, scanned.agents);
   const todos = loadTodos(session.dataRoot, syntheticData);

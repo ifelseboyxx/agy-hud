@@ -229,4 +229,67 @@ void describe('shared Activity Snapshot presentation model and digest seam', () 
       );
     }
   });
+
+  void it('renders Context section with verified Override note and invalidates Markdown digest even without breakdown, compaction, or roles', () => {
+    const withoutOverride = buildContextSectionModel(
+      {
+        genCount: 2,
+        tps: 90,
+        ttft: 1.0,
+        cachePct: 90,
+        ctxUsed: 150_000,
+        ctxMax: 300_000,
+      },
+      1_048_576,
+    );
+    assert.equal(withoutOverride, null);
+
+    const withOverride = buildContextSectionModel(
+      {
+        genCount: 2,
+        tps: 90,
+        ttft: 1.0,
+        cachePct: 90,
+        ctxUsed: 150_000,
+        ctxMax: 300_000,
+        autoCompactOverride: '300K',
+      },
+      1_048_576,
+    );
+    assert.ok(withOverride !== null);
+    assert.equal(withOverride.headingSuffix, ' · 150k/300k (50%)');
+    assert.deepEqual(withOverride.metaNotes, ['Nominal 1M', 'Override 300K']);
+
+    const mdBase = {
+      convId: 'override-only-md-1',
+      data: {
+        conversation_id: 'override-only-md-1',
+        cwd: '/ws',
+        context_window: { context_window_size: 1_048_576 },
+      },
+      activity: null,
+      agentsSummary: null,
+      nowMs: 1_700_000_000_000,
+    };
+    const rNone = renderSnapshotMarkdownWithDigest({
+      ...mdBase,
+      telemetry: { genCount: 2, tps: 90, ttft: 1.0, cachePct: 90, ctxUsed: 150_000, ctxMax: 300_000 },
+    });
+    const rOverride = renderSnapshotMarkdownWithDigest({
+      ...mdBase,
+      telemetry: {
+        genCount: 2,
+        tps: 90,
+        ttft: 1.0,
+        cachePct: 90,
+        ctxUsed: 150_000,
+        ctxMax: 300_000,
+        autoCompactOverride: '300K',
+      },
+    });
+    assert.equal(rNone.markdown.includes('## Context'), false);
+    assert.ok(rOverride.markdown.includes('## Context'), rOverride.markdown);
+    assert.ok(rOverride.markdown.includes('Nominal 1M · Override 300K'), rOverride.markdown);
+    assert.notEqual(rOverride.contentDigest, rNone.contentDigest);
+  });
 });
