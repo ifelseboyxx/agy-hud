@@ -151,7 +151,14 @@ void describe('transient SQLite failure budget stability', () => {
       db.close();
     }
 
-    const warm = loadSessionTelemetry(cliHome, stdinData);
+    const warmData: StatusLineData = {
+      ...stdinData,
+      context_window: {
+        ...stdinData.context_window,
+        used_percentage: 39,
+      },
+    };
+    const warm = loadSessionTelemetry(cliHome, warmData);
     assert.equal(warm.genCount, 1);
     assert.equal(warm.ctxMax, 512_000);
 
@@ -197,13 +204,13 @@ void describe('transient SQLite failure budget stability', () => {
     };
     seedConcurrentEmptyReset(convId, stdinData);
 
-    const expectedStdinUsed = Math.round(1_048_576 * 0.05);
     const throttled = loadSessionTelemetryFromRoot(cliHome, cliHome, convId, stdinData, undefined, {
       tryConsumeDbOpen: () => false,
     });
     assert.equal(throttled.genCount, 0);
-    assert.equal(throttled.ctxUsed, expectedStdinUsed);
-    assert.equal(throttled.ctxMax, 1_048_576);
+    assert.equal(throttled.ctxUsed, null);
+    assert.equal(throttled.ctxMax, null);
+    assert.equal(throttled.ctxPctFallback, 5);
   });
 
   void it('does not resurrect deleted rows during transient unreadable DB after a concurrent empty DB reset', () => {
@@ -215,13 +222,13 @@ void describe('transient SQLite failure budget stability', () => {
     };
     const dbPath = seedConcurrentEmptyReset(convId, stdinData);
 
-    const expectedStdinUsed = Math.round(1_048_576 * 0.05);
     chmodSync(dbPath, 0o000);
     try {
       const duringUnreadable = loadSessionTelemetry(cliHome, stdinData);
       assert.equal(duringUnreadable.genCount, 0);
-      assert.equal(duringUnreadable.ctxUsed, expectedStdinUsed);
-      assert.equal(duringUnreadable.ctxMax, 1_048_576);
+      assert.equal(duringUnreadable.ctxUsed, null);
+      assert.equal(duringUnreadable.ctxMax, null);
+      assert.equal(duringUnreadable.ctxPctFallback, 5);
     } finally {
       chmodSync(dbPath, 0o644);
     }
@@ -260,7 +267,7 @@ void describe('transient SQLite failure budget stability', () => {
 
       const cachePath = path.join(cliHome, 'cache', `agy_hud_telemetry_${convId}.json`);
       const cachedJson = JSON.parse(readFileSync(cachePath, 'utf8')) as { v?: number; versionTag?: string };
-      assert.equal(cachedJson.v, 4);
+      assert.equal(cachedJson.v, 5);
       assert.equal(cachedJson.versionTag?.startsWith('stale:'), true);
 
       // Next frame while DB is still unreadable must reuse the seeded stale fallback instead of flashing 1M.
@@ -385,5 +392,39 @@ void describe('transient SQLite failure budget stability', () => {
     assert.equal(warmExpired.genCount, 1);
     assert.equal(warmExpired.ctxUsed, 180_000);
     assert.equal(warmExpired.ctxMax, 512_000);
+  });
+
+  void it('rejects telemetry cache rows with non-string modelKey without crashing and falls back to DB read', () => {
+    const convId = 'corrupt-modelkey-cache-1';
+    seedSingleRowDb(convId, 200_000, 512_000);
+    const stdinData: StatusLineData = {
+      conversation_id: convId,
+      context_window: { used_percentage: 39.0, context_window_size: 1_048_576 },
+    };
+
+    const baseline = loadSessionTelemetry(cliHome, stdinData);
+    assert.equal(baseline.ctxMax, 512_000);
+
+    const cachePath = path.join(cliHome, 'cache', `agy_hud_telemetry_${convId}.json`);
+    const cached = JSON.parse(readFileSync(cachePath, 'utf8')) as {
+      v: number;
+      versionTag: string;
+      rows: Record<string, Record<string, unknown>>;
+    };
+    cached.rows['0'] = {
+      ...cached.rows['0'],
+      modelKey: 1525,
+      ctxMax: 0,
+    };
+    cached.rows['1'] = {
+      ...cached.rows['0'],
+      modelKey: 1525,
+      ctxMax: 512_000,
+    };
+    writeFileSync(cachePath, JSON.stringify(cached), { mode: 0o600 });
+
+    const recovered = loadSessionTelemetry(cliHome, stdinData);
+    assert.equal(recovered.genCount, 1);
+    assert.equal(recovered.ctxMax, 512_000);
   });
 });

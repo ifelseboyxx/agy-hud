@@ -116,13 +116,27 @@ export interface GenModelNameFields {
   readonly responseModel?: string;
 }
 
+export const MAX_CANONICAL_MODEL_RAW_LEN = 512;
+const UNRESOLVED_PLACEHOLDER_RE = /^MODEL_PLACEHOLDER_/i;
+const NUMERIC_ENUM_RE = /^\d+$/;
+
 export function resolveGenModelDisplayName(fields: GenModelNameFields): string {
   const direct = nonEmptyStr(fields.displayName);
-  if (direct !== undefined) return direct;
+  if (direct !== undefined) {
+    if (!UNRESOLVED_PLACEHOLDER_RE.test(direct) && !NUMERIC_ENUM_RE.test(direct)) {
+      return direct;
+    }
+    const resolvedDirect = resolveKnownModelPlaceholder(
+      direct,
+      NUMERIC_ENUM_RE.test(direct) ? Number(direct) : undefined,
+    );
+    if (resolvedDirect !== null) return resolvedDirect;
+  }
   const known = resolveKnownModelPlaceholder(fields.modelEnumStr, fields.modelEnum);
   if (known !== null) return known;
   const slug = normalizeResponseModelSlug(fields.responseModel);
   if (slug !== null) return slug;
+  if (direct !== undefined) return direct;
   const rawEnum = nonEmptyStr(fields.modelEnumStr);
   if (rawEnum !== undefined) return rawEnum;
   if (typeof fields.modelEnum === 'number' && Number.isInteger(fields.modelEnum) && fields.modelEnum > 0) {
@@ -131,10 +145,21 @@ export function resolveGenModelDisplayName(fields: GenModelNameFields): string {
   return '';
 }
 
-const EFFORT_SUFFIX_RE = /\s*\((low|medium|high|xhigh|max)\)\s*$/i;
+const TRAILING_EFFORT_PAREN_RE = /\((low|medium|high|xhigh|max)\)$/i;
 const ID_EFFORT_SUFFIX_RE = /(?:^|[-_])(low|medium|high|xhigh|max)$/i;
 const ORCHESTRATOR_PREFIX = 'Orchestrator';
 const ORCHESTRATOR_PAREN_RE = /^Orchestrator\s*\((.+)\)\s*$/i;
+
+function stripTrailingEffort(raw: string): { readonly name: string; readonly effort: string } {
+  const trimmed = raw.trimEnd();
+  if (!trimmed.endsWith(')')) return { name: trimmed, effort: '' };
+  const match = TRAILING_EFFORT_PAREN_RE.exec(trimmed);
+  if (match?.[1] === undefined) return { name: trimmed, effort: '' };
+  return {
+    name: trimmed.slice(0, match.index).trimEnd(),
+    effort: match[1].toLowerCase(),
+  };
+}
 
 const MODEL_PEAK_EFFORT_RULES: ReadonlyArray<readonly [RegExp, 'high' | 'xhigh']> = [
   [/(?:^|[^a-z0-9])(?:neon|hydrogen)(?:$|[^a-z0-9])/i, 'xhigh'],
@@ -214,6 +239,41 @@ const MODEL_PREFIX_ALIASES: ReadonlyArray<readonly [string, string]> = [
   ['Gemini 3.8 ', 'G3.8 '],
 ];
 
+// Whitespace is collapsed to single spaces before matching so optional space matching stays linear.
+const MODEL_CANONICAL_SUFFIX_RE = / ?\((?:low|medium|high|xhigh|max|thinking|orchestrator)\)/gi;
+const CANONICAL_PREFIX_ALIASES: ReadonlyArray<readonly [string, string]> = MODEL_PREFIX_ALIASES.map(
+  ([prefix, short]) => [prefix.toLowerCase(), short.toLowerCase()] as const,
+);
+
+export function sanitizeBoundedModelInput(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > MAX_CANONICAL_MODEL_RAW_LEN) return null;
+  const clean = sanitizeTerminalLabel(raw);
+  return clean.length > 0 ? clean : null;
+}
+
+export function canonicalizeModelFamily(raw: string | null | undefined): string | null {
+  const trimmed = sanitizeBoundedModelInput(raw);
+  if (trimmed === null) return null;
+  const resolved =
+    resolveKnownModelPlaceholder(trimmed, NUMERIC_ENUM_RE.test(trimmed) ? Number(trimmed) : undefined) ??
+    normalizeResponseModelSlug(trimmed) ??
+    trimmed;
+  // Unresolved placeholders or raw numeric enums cannot be compared safely against future display names.
+  if (UNRESOLVED_PLACEHOLDER_RE.test(resolved) || NUMERIC_ENUM_RE.test(resolved)) {
+    return null;
+  }
+  const collapsed = resolved.replace(/\s+/g, ' ').trim();
+  let cleaned = collapsed.replace(MODEL_CANONICAL_SUFFIX_RE, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  for (const [prefix, short] of CANONICAL_PREFIX_ALIASES) {
+    if (cleaned.startsWith(prefix)) {
+      cleaned = short + cleaned.slice(prefix.length);
+      break;
+    }
+  }
+  cleaned = cleaned.trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
 const ORCH_ROLE_PREFIX_ALIASES: ReadonlyArray<readonly [string, string]> = [
   ['Gemini 4 ', ''],
   ['Gemini 3.8 ', 'G3.8 '],
@@ -246,14 +306,11 @@ export function resolveModelEffortStyle(model: ResolvedModelDisplay): ModelEffor
 }
 
 function shortenOrchRole(rawRole: unknown): readonly [string, string] {
-  let name = typeof rawRole === 'string' ? rawRole.trim() : '';
-  if (name.length === 0) return ['', ''];
-  let effort = '';
-  const match = EFFORT_SUFFIX_RE.exec(name);
-  if (match?.[1]) {
-    effort = match[1].toLowerCase();
-    name = name.replace(EFFORT_SUFFIX_RE, '').trim();
-  }
+  const trimmed = typeof rawRole === 'string' ? rawRole.trim() : '';
+  if (trimmed.length === 0) return ['', ''];
+  const stripped = stripTrailingEffort(trimmed);
+  let name = stripped.name;
+  const effort = stripped.effort;
   for (const [prefix, short] of ORCH_ROLE_PREFIX_ALIASES) {
     if (name.startsWith(prefix)) {
       name = short + name.slice(prefix.length);
@@ -315,8 +372,8 @@ function extractEffortFromModelId(rawId: string): string {
   if (rawId.length === 0) return '';
   const resolved = resolveKnownModelPlaceholder(rawId) ?? normalizeResponseModelSlug(rawId);
   if (resolved !== null) {
-    const parenMatch = EFFORT_SUFFIX_RE.exec(resolved);
-    if (parenMatch?.[1]) return parenMatch[1].toLowerCase();
+    const stripped = stripTrailingEffort(resolved);
+    if (stripped.effort.length > 0) return stripped.effort;
   }
   const suffixMatch = ID_EFFORT_SUFFIX_RE.exec(rawId);
   return suffixMatch?.[1] ? suffixMatch[1].toLowerCase() : '';
@@ -337,10 +394,10 @@ export function parseModelAndEffort(data: StatusLineData, cliSettings?: CliSetti
   const orch = resolveOrchestratorDisplay(rawName, effort, cliSettings);
   if (orch !== null) return orch;
 
-  const match = EFFORT_SUFFIX_RE.exec(rawName);
-  if (match?.[1]) {
-    if (effort.length === 0) effort = match[1].toLowerCase();
-    rawName = rawName.replace(EFFORT_SUFFIX_RE, '').trim();
+  const stripped = stripTrailingEffort(rawName);
+  if (stripped.effort.length > 0) {
+    if (effort.length === 0) effort = stripped.effort;
+    rawName = stripped.name.trim();
   }
   if (effort.length === 0 && rawId.length > 0) {
     effort = extractEffortFromModelId(rawId);

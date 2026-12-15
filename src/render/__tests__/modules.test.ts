@@ -455,4 +455,37 @@ void describe('declarative Line Module registry, presets, zen folding, Activity 
       assert.ok(row.includes('[+2]'), `expected decorated overflow in row: ${row}`);
     }
   });
+
+  await it('renders cmp:N on usage and zen Context segments when compacted, and degrades cleanly on tight widths or invalid counts', () => {
+    const withCmp: SessionTelemetry = {
+      ...makeRichTelemetry(),
+      compaction: { count: 2, active: false, preUsed: 300_000, postUsed: 40_000 },
+    };
+    const renderAt = (preset: 'minimal' | 'zen', width: number, tel: SessionTelemetry = withCmp): string[] =>
+      renderHudLines(cliHome, makeRichData(tmpRoot, { terminal_width: width }), {
+        ...baseRenderOpts(buildPresetConfig(preset)),
+        telemetry: tel,
+      }).map(stripAnsi);
+
+    const wide = renderAt('minimal', 140);
+    assert.ok(wide[1]?.includes('42% (420k/1M) cmp:2'), wide[1]);
+    const narrow = renderAt('minimal', 90);
+    assert.ok(narrow[1]?.includes('42% cmp:2'), narrow[1]);
+    assert.equal(narrow[1]?.includes('(420k/1M)'), false);
+
+    const zenWide = renderAt('zen', 140)[0] ?? '';
+    assert.ok(zenWide.includes('Ctx 42% cmp:2'), zenWide);
+    const zenTight = renderAt('zen', 82)[0] ?? '';
+    assert.ok(zenTight.includes('Ctx 42%'), zenTight);
+    assert.equal(zenTight.includes('cmp:2'), false, zenTight);
+
+    for (const badCount of [0, 1.5]) {
+      const line =
+        renderAt('minimal', 140, {
+          ...makeRichTelemetry(),
+          compaction: { count: badCount, active: false, preUsed: null, postUsed: null },
+        })[1] ?? '';
+      assert.equal(line.includes('cmp:'), false, line);
+    }
+  });
 });

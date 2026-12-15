@@ -167,12 +167,13 @@ function scanSnapshotEnvelopes(
     return;
   }
   for (const name of entries) {
-    if (!SNAPSHOT_ENVELOPE_FILE_RE.test(name)) continue;
+    const fileMatch = SNAPSHOT_ENVELOPE_FILE_RE.exec(name);
+    if (!fileMatch?.[1]) continue;
     const fullPath = path.join(cacheDir, name);
     const raw = readRegularJsonObjectSync(fullPath);
     if (raw === null) continue;
     const env = parseEnvelopeRecord(raw);
-    if (env === null || excludedIds.has(env.convId)) continue;
+    if (env === null || env.convId !== fileMatch[1] || excludedIds.has(env.convId)) continue;
 
     let acc = candidates.get(env.convId);
     if (!acc) {

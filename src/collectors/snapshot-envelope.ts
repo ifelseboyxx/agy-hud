@@ -4,6 +4,7 @@
  * - Monotonic `pidSwitchSeq` + `ActivePidMarker` disambiguate `/resume` switches within one `agy` PID and clock rollbacks.
  */
 import { snapshotEnvelopeFileName, snapshotLockFileName } from '../core/cache-registry.ts';
+import { sanitizeAutoCompactOverrideRaw } from '../core/context-budget.ts';
 import { resolveSessionCost } from '../core/cost-utils.ts';
 import { withFileLocksSync } from '../core/file-lock.ts';
 import {
@@ -12,7 +13,7 @@ import {
   writeBufferAtomicSync,
   writeJsonAtomicSync,
 } from '../core/fs-utils.ts';
-import { isFiniteNum, nonEmptyStr } from '../core/guards.ts';
+import { isFiniteNum, nonEmptyStr, normalizePositiveSafeInt } from '../core/guards.ts';
 import { sanitizeQuotaGroup } from '../core/quota-pace.ts';
 import { resolveCliSubdirFile, resolveConversationId, sanitizeSessionId } from '../core/safe-path.ts';
 import { normalizeHostAgentState } from '../core/telemetry-error.ts';
@@ -26,6 +27,7 @@ import {
   isEnvelopeSemanticEqual,
   parseEnvelopeRecord,
   parseEnvelopeSubagents,
+  sanitizeEnvelopeModelField,
 } from './snapshot-envelope-codec.ts';
 import {
   isSameActivePidMarker,
@@ -75,6 +77,7 @@ export function resolveSnapshotLockPlan(
 
 export interface WriteSnapshotEnvelopeOptions {
   mdDigest?: string | null;
+  autoCompactOverride?: string | null;
   nowMs?: number;
   skipPidLock?: boolean;
   skipSnapshotLock?: boolean;
@@ -98,7 +101,8 @@ export function readSnapshotEnvelope(cliHome: string, convId: string): SnapshotE
   const filePath = resolveCliSubdirFile(cliHome, 'cache', snapshotEnvelopeFileName(safeId));
   if (filePath === null) return null;
   const raw = readRegularJsonObjectSync(filePath);
-  return raw !== null ? parseEnvelopeRecord(raw) : null;
+  const env = raw !== null ? parseEnvelopeRecord(raw) : null;
+  return env !== null && env.convId === safeId ? env : null;
 }
 
 function shouldThrottleEnvelopeWrite(
@@ -208,13 +212,12 @@ export function writeSnapshotEnvelope(
 
   const agentState = normalizeHostAgentState(data.agent_state);
   const toolConfirmationPending = data.tool_confirmation_pending === true;
-  const rawModelDisplay = nonEmptyStr(data.model?.display_name) ?? nonEmptyStr(data.model?.id);
-  const modelDisplayName =
-    rawModelDisplay !== undefined ? (nonEmptyStr(sanitizeTerminalLabel(rawModelDisplay)) ?? null) : null;
-  const rawWinSize = data.context_window?.context_window_size;
-  const nominalContextWindowSize = isFiniteNum(rawWinSize) && rawWinSize > 0 ? Math.trunc(rawWinSize) : null;
+  const modelId = sanitizeEnvelopeModelField(data.model?.id);
+  const modelDisplayName = sanitizeEnvelopeModelField(data.model?.display_name) ?? modelId;
+  const nominalContextWindowSize = normalizePositiveSafeInt(data.context_window?.context_window_size);
   const rawUsedPct = data.context_window?.used_percentage;
   const stdinContextUsedPct = isFiniteNum(rawUsedPct) ? Math.max(0, Math.min(100, rawUsedPct)) : null;
+  const autoCompactOverride = sanitizeAutoCompactOverrideRaw(options.autoCompactOverride);
   const cost = resolveSessionCost(data.cost);
   const quota = sanitizeQuotaGroup(data.quota, nowMs / 1000);
   const preLockSeq = existing?.pidSwitchSeq ?? (normalizedPid !== null ? 1 : 0);
@@ -231,8 +234,10 @@ export function writeSnapshotEnvelope(
     agentState,
     toolConfirmationPending,
     ...(modelDisplayName !== null ? { modelDisplayName } : {}),
+    ...(modelId !== null ? { modelId } : {}),
     nominalContextWindowSize,
     ...(stdinContextUsedPct !== null ? { stdinContextUsedPct } : {}),
+    ...(autoCompactOverride !== null ? { autoCompactOverride } : {}),
     ...(cost !== null ? { cost } : {}),
     ...(quota !== null ? { quota } : {}),
     mdDigest: options.mdDigest !== undefined ? options.mdDigest : (existing?.mdDigest ?? null),

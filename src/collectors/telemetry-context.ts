@@ -1,6 +1,13 @@
 import { normalizeFixedBreakdownCounts, resolveRowEffectiveContextUsed } from '../core/context-breakdown.ts';
-import { isPlainObject, nonEmptyStr } from '../core/guards.ts';
-import { LEGACY_ORCHESTRATOR_ENUMS } from '../core/model-names.ts';
+import { reconcileContextBudget } from '../core/context-budget.ts';
+import { isFiniteNum, isPlainObject, nonEmptyStr, normalizePositiveSafeInt } from '../core/guards.ts';
+import {
+  canonicalizeModelFamily,
+  LEGACY_ORCHESTRATOR_ENUMS,
+  MAX_CANONICAL_MODEL_RAW_LEN,
+  resolveKnownModelPlaceholder,
+  sanitizeBoundedModelInput,
+} from '../core/model-names.ts';
 import type {
   CliSettings,
   CompactionSummary,
@@ -13,7 +20,7 @@ import type { GenMetadataRow, TailGenExtras } from './proto-wire.ts';
 
 interface ModelGroupAcc {
   model: string;
-  enums: Set<number>;
+  role?: 'planner' | 'executor';
   genCount: number;
   lastCtxUsed: number;
   lastCtxMax: number;
@@ -22,10 +29,63 @@ interface ModelGroupAcc {
 export interface ContextAndRoleEvaluation {
   readonly ctxUsed: number | null;
   readonly ctxMax: number | null;
+  readonly ctxPctFallback: number | null;
+  readonly autoCompactOverride: string | null;
   readonly contextBreakdown: ContextBreakdownSummary | null;
   readonly compaction: CompactionSummary | null;
   readonly modelRoles: ModelRoleContextEntry[] | null;
   readonly truncationReason: 'cache-ttl-expired' | 'max-token-limit' | null;
+}
+
+export interface HostBudgetReconciliationFields {
+  readonly activeModelName: string | null;
+  readonly activeModelId: string | null;
+  readonly stdinUsedPct: number | null;
+  readonly nominalWindowSize: number | null;
+  readonly autoCompactOverrideRaw: string | null;
+}
+
+export function buildHostBudgetReconciliationFields(
+  data: StatusLineData,
+  autoCompactOverride?: string | null,
+): HostBudgetReconciliationFields {
+  const ctxObj = data.context_window;
+  return {
+    activeModelName: sanitizeBoundedModelInput(data.model?.display_name),
+    activeModelId: sanitizeBoundedModelInput(data.model?.id),
+    stdinUsedPct: isFiniteNum(ctxObj?.used_percentage) ? ctxObj.used_percentage : null,
+    nominalWindowSize: normalizePositiveSafeInt(ctxObj?.context_window_size),
+    autoCompactOverrideRaw: autoCompactOverride ?? null,
+  };
+}
+
+function resolveRowModelName(row: GenMetadataRow | undefined): string | null {
+  if (!row) return null;
+  const modelKey = nonEmptyStr(row.modelKey);
+  if (modelKey !== undefined) {
+    if (canonicalizeModelFamily(modelKey) !== null) return modelKey;
+    const knownFromEnum = resolveKnownModelPlaceholder(undefined, row.modelEnum);
+    if (knownFromEnum !== null) return knownFromEnum;
+    return modelKey;
+  }
+  return row.modelEnum !== undefined ? String(row.modelEnum) : null;
+}
+
+function canReuseRowCtxMaxForModel(
+  lastRowModel: string | null,
+  lastRowFamily: string | null,
+  lastRowFallbackKey: string | null,
+  candidateModel: string | null,
+): boolean {
+  if (lastRowModel === null || candidateModel === null) return false;
+  const candidateFamily = canonicalizeModelFamily(candidateModel);
+  if (lastRowFamily !== null || candidateFamily !== null) {
+    return lastRowFamily !== null && lastRowFamily === candidateFamily;
+  }
+  if (lastRowFallbackKey === null || candidateModel.length > MAX_CANONICAL_MODEL_RAW_LEN) {
+    return false;
+  }
+  return lastRowFallbackKey === candidateModel.trim().toLowerCase();
 }
 
 function isOrchestratorSession(
@@ -37,23 +97,24 @@ function isOrchestratorSession(
   if (tail !== null && tail.execModelEnum > 0) return true;
   const last = valid[valid.length - 1];
   if (last?.modelEnum !== undefined && LEGACY_ORCHESTRATOR_ENUMS.has(last.modelEnum)) return true;
-  const displayName = nonEmptyStr(data.model?.display_name) ?? nonEmptyStr(data.model?.id) ?? '';
+  const displayName =
+    sanitizeBoundedModelInput(data.model?.display_name) ?? sanitizeBoundedModelInput(data.model?.id) ?? '';
   return isPlainObject(cliSettings?.orchestrator) && displayName.startsWith('Orchestrator');
 }
 
-function resolveRoleTag(
+function resolveRowRoleTag(
   modelKey: string,
-  modelEnums: ReadonlySet<number>,
+  modelEnum: number | undefined,
   tail: TailGenExtras | null,
   cliSettings: CliSettings | undefined,
 ): 'planner' | 'executor' | undefined {
   if (tail !== null && tail.execModelEnum > 0) {
-    if (modelEnums.has(tail.execModelEnum)) return 'executor';
-    if (tail.planModelEnum > 0 && modelEnums.has(tail.planModelEnum)) return 'planner';
+    if (modelEnum === tail.execModelEnum) return 'executor';
+    if (tail.planModelEnum > 0 && modelEnum === tail.planModelEnum) return 'planner';
     return undefined;
   }
-  if (modelEnums.has(1667)) return 'planner';
-  if (modelEnums.has(1669)) return 'executor';
+  if (modelEnum === 1667) return 'planner';
+  if (modelEnum === 1669) return 'executor';
   const orch = cliSettings?.orchestrator;
   if (isPlainObject(orch)) {
     const planner = nonEmptyStr(orch.planner)?.toLowerCase() ?? '';
@@ -107,76 +168,123 @@ export function evaluateContextAndRoles(
   compacted: boolean,
   cliSettings: CliSettings | undefined,
   data: StatusLineData,
+  autoCompactOverride?: string | null,
 ): ContextAndRoleEvaluation {
+  const orchestrator = isOrchestratorSession(valid, tail, cliSettings, data);
   const modelMap = new Map<string, ModelGroupAcc>();
+  const seenRoles = new Set<'planner' | 'executor'>();
+  const latestRoleCtxMax: Partial<Record<'planner' | 'executor', number>> = {};
   for (const row of valid) {
-    const key = row.modelKey ?? (row.modelEnum !== undefined ? String(row.modelEnum) : '');
+    const key = nonEmptyStr(row.modelKey) ?? (row.modelEnum !== undefined ? String(row.modelEnum) : '');
     if (key.length === 0) continue;
-    let group = modelMap.get(key);
+    const role = orchestrator ? resolveRowRoleTag(key, row.modelEnum, tail, cliSettings) : undefined;
+    const groupKey =
+      role !== undefined ? (row.modelEnum !== undefined ? `${role}\0enum:${row.modelEnum}` : `${role}\0${key}`) : key;
+    let group = modelMap.get(groupKey);
     if (!group) {
-      group = { model: key, enums: new Set(), genCount: 0, lastCtxUsed: 0, lastCtxMax: 0 };
-      modelMap.set(key, group);
+      group = {
+        model: key,
+        ...(role !== undefined ? { role } : {}),
+        genCount: 0,
+        lastCtxUsed: 0,
+        lastCtxMax: 0,
+      };
+      modelMap.set(groupKey, group);
+    } else if (role !== undefined && row.modelEnum !== undefined) {
+      group.model = key;
     }
-    if (row.modelEnum !== undefined) group.enums.add(row.modelEnum);
     group.genCount += 1;
     const rowUsed = resolveRowEffectiveContextUsed(row.ctxUsed, row.in + row.cw + row.cr);
     if (rowUsed > 0) group.lastCtxUsed = rowUsed;
-    if (row.ctxMax > 0) group.lastCtxMax = row.ctxMax;
+    const validRowMax = normalizePositiveSafeInt(row.ctxMax);
+    if (validRowMax !== null) group.lastCtxMax = validRowMax;
+    if (role !== undefined) {
+      seenRoles.add(role);
+      if (validRowMax !== null) latestRoleCtxMax[role] = validRowMax;
+    }
   }
 
-  const orchestrator = isOrchestratorSession(valid, tail, cliSettings, data);
-  const modelRoleEntries: ModelRoleContextEntry[] = [...modelMap.values()].map((g) => {
-    const role = orchestrator ? resolveRoleTag(g.model, g.enums, tail, cliSettings) : undefined;
-    return {
-      model: g.model,
-      ...(role !== undefined ? { role } : {}),
-      genCount: g.genCount,
-      lastCtxUsed: g.lastCtxUsed,
-      lastCtxMax: g.lastCtxMax,
-    };
-  });
+  const modelRoleEntries: ModelRoleContextEntry[] = [...modelMap.values()].map((g) => ({
+    model: g.model,
+    ...(g.role !== undefined ? { role: g.role } : {}),
+    genCount: g.genCount,
+    lastCtxUsed: g.lastCtxUsed,
+    lastCtxMax: g.lastCtxMax,
+  }));
 
   let ctxMax: number | null = null;
-  if (orchestrator && modelRoleEntries.length >= 2) {
-    const plannerMaxes = modelRoleEntries
-      .filter((e) => e.role === 'planner' && e.lastCtxMax > 0)
-      .map((e) => e.lastCtxMax);
-    const executorMaxes = modelRoleEntries
-      .filter((e) => e.role === 'executor' && e.lastCtxMax > 0)
-      .map((e) => e.lastCtxMax);
-    if (plannerMaxes.length > 0 && executorMaxes.length > 0) {
-      ctxMax = Math.min(...plannerMaxes, ...executorMaxes);
+  if (orchestrator) {
+    if (latestRoleCtxMax.planner !== undefined && latestRoleCtxMax.executor !== undefined) {
+      ctxMax = Math.min(latestRoleCtxMax.planner, latestRoleCtxMax.executor);
+    } else if (latestRoleCtxMax.planner !== undefined && !seenRoles.has('executor')) {
+      ctxMax = latestRoleCtxMax.planner;
+    } else if (latestRoleCtxMax.executor !== undefined && !seenRoles.has('planner')) {
+      ctxMax = latestRoleCtxMax.executor;
     }
   }
-  if (ctxMax === null) {
+  const last = valid[valid.length - 1];
+  const lastRowModel = resolveRowModelName(last);
+  const lastRowFamily = canonicalizeModelFamily(lastRowModel);
+  const lastRowFallbackKey =
+    lastRowFamily === null && lastRowModel !== null && lastRowModel.length <= MAX_CANONICAL_MODEL_RAW_LEN
+      ? lastRowModel.trim().toLowerCase()
+      : null;
+  let ctxMaxOwnerModel: string | null = null;
+  if (!orchestrator && ctxMax === null) {
     for (let i = valid.length - 1; i >= 0; i -= 1) {
       const candidate = valid[i];
-      if (candidate && candidate.ctxMax > 0) {
-        ctxMax = candidate.ctxMax;
-        break;
+      const validMax = candidate ? normalizePositiveSafeInt(candidate.ctxMax) : null;
+      if (validMax === null) continue;
+      const candidateModel = resolveRowModelName(candidate);
+      if (
+        i < valid.length - 1 &&
+        !canReuseRowCtxMaxForModel(lastRowModel, lastRowFamily, lastRowFallbackKey, candidateModel)
+      ) {
+        continue;
       }
+      ctxMax = validMax;
+      ctxMaxOwnerModel = candidateModel;
+      break;
     }
   }
 
-  const last = valid[valid.length - 1];
   const tailBreakdown = tail?.breakdown ?? null;
-  const ctxUsed =
+  const rawCtxUsed =
     compacted && ckpt !== null
       ? computeCompactedUsed(valid, ckpt, tailBreakdown)
       : last && last.ctxUsed > 0
         ? last.ctxUsed
         : null;
   const lastStepIn = last ? last.in + last.cw + last.cr : 0;
-  const effectiveUsed = !compacted && ctxUsed !== null ? resolveRowEffectiveContextUsed(ctxUsed, lastStepIn) : ctxUsed;
+  const reconciled = reconcileContextBudget({
+    genCount: valid.length,
+    sqliteCtxUsed: rawCtxUsed,
+    sqliteCtxMax: ctxMax,
+    compacted,
+    isOrchestrator: orchestrator,
+    lastModelName: ctxMaxOwnerModel ?? lastRowModel,
+    ...buildHostBudgetReconciliationFields(data, autoCompactOverride),
+    dbReadFailed: false,
+  });
+
+  const finalCtxUsed = reconciled.ctxUsed;
+  const finalCtxMax = reconciled.ctxMax;
+  const effectiveUsed =
+    !compacted && finalCtxUsed !== null ? resolveRowEffectiveContextUsed(finalCtxUsed, lastStepIn) : finalCtxUsed;
 
   let contextBreakdown: ContextBreakdownSummary | null = null;
-  if (tailBreakdown !== null && ctxMax !== null && effectiveUsed !== null) {
+  if (
+    reconciled.source !== 'stdin-pct-only' &&
+    tailBreakdown !== null &&
+    finalCtxMax !== null &&
+    effectiveUsed !== null
+  ) {
     const messages = compacted && ckpt !== null ? ckpt.msgTokensEstimate : tailBreakdown.messages;
     contextBreakdown = {
       ...normalizeFixedBreakdownCounts(tailBreakdown),
       messages,
-      free: Math.max(0, ctxMax - effectiveUsed),
-      budget: ctxMax,
+      free: Math.max(0, finalCtxMax - effectiveUsed),
+      budget: finalCtxMax,
       used: effectiveUsed,
       compacted,
       estimatedMessages: compacted,
@@ -189,5 +297,14 @@ export function evaluateContextAndRoles(
   const truncationReason = truncationCode === 1 ? 'cache-ttl-expired' : truncationCode === 2 ? 'max-token-limit' : null;
   const compaction = computeCompactionSummary(valid, ckpt, compacted, effectiveUsed);
 
-  return { ctxUsed, ctxMax, contextBreakdown, compaction, modelRoles, truncationReason };
+  return {
+    ctxUsed: finalCtxUsed,
+    ctxMax: finalCtxMax,
+    ctxPctFallback: reconciled.ctxPctFallback,
+    autoCompactOverride: reconciled.activeOverrideLabel,
+    contextBreakdown,
+    compaction,
+    modelRoles,
+    truncationReason,
+  };
 }

@@ -103,10 +103,19 @@ function scanOtherPidEnvelopes(
   let maxOtherSeq = 0;
   let hasOther = false;
   for (const name of entries) {
-    if (name === excludeName || !SNAPSHOT_ENVELOPE_FILE_RE.test(name)) continue;
+    if (name === excludeName) continue;
+    const fileMatch = SNAPSHOT_ENVELOPE_FILE_RE.exec(name);
+    if (!fileMatch?.[1]) continue;
     const raw = readRegularJsonObjectSync(path.join(cacheDir, name));
     const parsed = raw !== null ? parseEnvelope(raw) : null;
-    if (parsed === null || parsed.agyPid !== agyPid || parsed.heartbeatAtMs > maxAllowedHeartbeatMs) continue;
+    if (
+      parsed === null ||
+      parsed.convId !== fileMatch[1] ||
+      parsed.agyPid !== agyPid ||
+      parsed.heartbeatAtMs > maxAllowedHeartbeatMs
+    ) {
+      continue;
+    }
     hasOther = true;
     const seq = parsed.pidSwitchSeq ?? 0;
     if (seq > maxOtherSeq) maxOtherSeq = seq;

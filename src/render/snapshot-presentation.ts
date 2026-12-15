@@ -3,7 +3,8 @@ import {
   FIXED_CONTEXT_BREAKDOWN_SPECS,
   resolveEffectiveContextUsed,
 } from '../core/context-breakdown.ts';
-import { isFiniteNum } from '../core/guards.ts';
+import { sanitizeAutoCompactOverrideRaw } from '../core/context-budget.ts';
+import { isFiniteNum, normalizePositiveSafeInt } from '../core/guards.ts';
 import type { SnapshotAgent, SubagentAggregateRollup, SubagentTelemetryRollup } from '../snapshot-types.ts';
 import type { AgentsKind, ContextBreakdownSummary, SessionTelemetry } from '../types.ts';
 import { fmtTokens } from './telemetry-format.ts';
@@ -53,6 +54,12 @@ export function hasContextSectionData(telemetry: SessionTelemetry | null | undef
   if (!telemetry) return false;
   if (telemetry.contextBreakdown !== undefined && telemetry.contextBreakdown !== null) return true;
   if (telemetry.compaction !== undefined && telemetry.compaction !== null) return true;
+  if (
+    sanitizeAutoCompactOverrideRaw(telemetry.autoCompactOverride) !== null &&
+    normalizePositiveSafeInt(telemetry.ctxMax) !== null
+  ) {
+    return true;
+  }
   return telemetry.modelRoles !== undefined && telemetry.modelRoles !== null && telemetry.modelRoles.length >= 2;
 }
 
@@ -64,17 +71,22 @@ export function buildContextSectionModel(
     return null;
   }
   const bd = telemetry.contextBreakdown ?? null;
-  const budget = bd?.budget ?? telemetry.ctxMax ?? null;
+  const budget = normalizePositiveSafeInt(bd?.budget ?? telemetry.ctxMax);
+  const nominal = normalizePositiveSafeInt(nominalWindowSize);
   const used = resolveEffectiveContextUsed(telemetry) ?? bd?.used ?? telemetry.ctxUsed ?? null;
   const tilde = telemetry.compacted === true ? '~' : '';
   const headingSuffix =
-    isFiniteNum(used) && isFiniteNum(budget) && budget > 0
+    isFiniteNum(used) && budget !== null
       ? ` · ${tilde}${fmtTokens(used)}/${fmtTokens(budget)} (${Math.min(100, Math.round((used / budget) * 100))}%)`
       : '';
 
   const metaNotes: string[] = [];
-  if (isFiniteNum(nominalWindowSize) && nominalWindowSize > 0 && isFiniteNum(budget) && nominalWindowSize !== budget) {
-    metaNotes.push(`Nominal ${fmtTokens(nominalWindowSize)}`);
+  if (nominal !== null && budget !== null && nominal !== budget) {
+    metaNotes.push(`Nominal ${fmtTokens(nominal)}`);
+  }
+  const overrideLabel = sanitizeAutoCompactOverrideRaw(telemetry.autoCompactOverride);
+  if (overrideLabel !== null && budget !== null) {
+    metaNotes.push(`Override ${overrideLabel}`);
   }
   if (isFiniteNum(telemetry.providerInputTokens) && telemetry.providerInputTokens > 0) {
     metaNotes.push(`Provider in: ${fmtTokens(telemetry.providerInputTokens)}`);
@@ -133,10 +145,9 @@ export function buildContextSectionModel(
   const roles: ContextRoleRowModel[] = [];
   if (telemetry.modelRoles && telemetry.modelRoles.length >= 2) {
     for (const entry of telemetry.modelRoles) {
+      const roleCtxMax = normalizePositiveSafeInt(entry.lastCtxMax);
       const ctxText =
-        entry.lastCtxMax > 0
-          ? `${fmtTokens(entry.lastCtxUsed)}/${fmtTokens(entry.lastCtxMax)}`
-          : fmtTokens(entry.lastCtxUsed);
+        roleCtxMax !== null ? `${fmtTokens(entry.lastCtxUsed)}/${fmtTokens(roleCtxMax)}` : fmtTokens(entry.lastCtxUsed);
       roles.push({
         model: entry.model,
         role: entry.role ?? null,

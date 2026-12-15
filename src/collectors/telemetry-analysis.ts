@@ -1,3 +1,4 @@
+import { reconcileContextBudget } from '../core/context-budget.ts';
 import { isFiniteNum } from '../core/guards.ts';
 import type {
   CacheAnomalyEvent,
@@ -10,7 +11,7 @@ import type {
 } from '../types.ts';
 import { computeCompactedUsed, isCompactionActive, type CompactionCheckpoint } from './compaction.ts';
 import type { GenMetadataRow, TailGenExtras } from './proto-wire.ts';
-import { evaluateContextAndRoles } from './telemetry-context.ts';
+import { buildHostBudgetReconciliationFields, evaluateContextAndRoles } from './telemetry-context.ts';
 
 const MIN_STREAM_WINDOW_SEC = 0.5;
 const MAX_BURST_STREAM_TPS = 400.0;
@@ -37,6 +38,7 @@ export interface TelemetryEvaluationInput {
   readonly stepTiming?: { readonly modelSec: number; readonly toolSec: number } | null;
   readonly tailStepPhase?: TailStepPhase | null;
   readonly dbReadFailed?: boolean;
+  readonly autoCompactOverride?: string | null;
 }
 
 function hasStepMetrics(row: GenMetadataRow): boolean {
@@ -281,24 +283,28 @@ export function evaluateSessionTelemetry(input: TelemetryEvaluationInput): Sessi
   const last = valid[valid.length - 1];
   if (!last) {
     const dbReadFailed = input.dbReadFailed === true;
-    const winSize = ctxObj?.context_window_size;
-    const fallbackCtxMax = !dbReadFailed && isFiniteNum(winSize) && winSize > 0 ? Math.trunc(winSize) : null;
-    const usedPct = ctxObj?.used_percentage;
-    const fallbackCtxUsed = dbReadFailed
-      ? null
-      : compacted && ckpt !== null
-        ? computeCompactedUsed(valid, ckpt, tail?.breakdown ?? null)
-        : fallbackCtxMax !== null && isFiniteNum(usedPct)
-          ? Math.round((Math.max(0, Math.min(100, usedPct)) / 100) * fallbackCtxMax)
-          : null;
+    const compactedUsed =
+      !dbReadFailed && compacted && ckpt !== null ? computeCompactedUsed(valid, ckpt, tail?.breakdown ?? null) : null;
+    const reconciled = reconcileContextBudget({
+      genCount: 0,
+      sqliteCtxUsed: compactedUsed,
+      sqliteCtxMax: null,
+      compacted,
+      isOrchestrator: false,
+      lastModelName: null,
+      ...buildHostBudgetReconciliationFields(data, input.autoCompactOverride),
+      dbReadFailed,
+    });
     return {
       genCount: 0,
       tps: null,
       ttft: null,
       cachePct: fallbackStdinCachePct(ctxObj),
-      ctxUsed: fallbackCtxUsed,
-      ctxMax: fallbackCtxMax,
-      ...(dbReadFailed ? { ctxBudgetDegraded: true } : {}),
+      ctxUsed: reconciled.ctxUsed,
+      ctxMax: reconciled.ctxMax,
+      ...(reconciled.ctxPctFallback !== null ? { ctxPctFallback: reconciled.ctxPctFallback } : {}),
+      ...(reconciled.source === 'degraded' ? { ctxBudgetDegraded: true } : {}),
+      ...(reconciled.activeOverrideLabel !== null ? { autoCompactOverride: reconciled.activeOverrideLabel } : {}),
       compacted,
       ...diagnostics,
       modelTimeSec: stepTiming && stepTiming.modelSec > 0 ? Math.round(stepTiming.modelSec * 10) / 10 : 0,
@@ -322,7 +328,7 @@ export function evaluateSessionTelemetry(input: TelemetryEvaluationInput): Sessi
     fallbackModelSec += Math.max(0, row.ttft + row.stream);
   }
 
-  const ctxEval = evaluateContextAndRoles(valid, tail, ckpt, compacted, cliSettings, data);
+  const ctxEval = evaluateContextAndRoles(valid, tail, ckpt, compacted, cliSettings, data, input.autoCompactOverride);
   const tps = computeEffectiveTps(last.out, last.ttft, last.stream, last.quarantinedRate === true);
   const { avgTps, peakTps } = computeSustainedThroughput(valid);
   const stepIn = last.in + last.cw + last.cr;
@@ -336,6 +342,8 @@ export function evaluateSessionTelemetry(input: TelemetryEvaluationInput): Sessi
     cachePct,
     ctxUsed: ctxEval.ctxUsed,
     ctxMax: ctxEval.ctxMax,
+    ...(ctxEval.ctxPctFallback !== null ? { ctxPctFallback: ctxEval.ctxPctFallback } : {}),
+    ...(ctxEval.autoCompactOverride !== null ? { autoCompactOverride: ctxEval.autoCompactOverride } : {}),
     compacted,
     avgTps,
     peakTps,

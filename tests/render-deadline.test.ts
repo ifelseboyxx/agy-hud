@@ -93,7 +93,11 @@ void describe('shared global render deadline in runHudRender', () => {
     const writer2 = new DatabaseSync(dbPath);
     try {
       writer2.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(1, buildGenBlob(400_000, 500_000));
-      const lines = runHudRender(cliHome, data, {
+      const updatedData: StatusLineData = {
+        ...data,
+        context_window: { used_percentage: 80, context_window_size: 1_000_000 },
+      };
+      const lines = runHudRender(cliHome, updatedData, {
         cliSettings: {},
         deadlineMs: Date.now() - 1,
       });
@@ -118,7 +122,7 @@ void describe('shared global render deadline in runHudRender', () => {
       );
 
       // Positive control: unexpired render reads updated WAL row (80%) and seeds sweep stamp.
-      const freshLines = runHudRender(cliHome, data, {
+      const freshLines = runHudRender(cliHome, updatedData, {
         cliSettings: {},
         deadlineMs: Date.now() + 5_000,
       });

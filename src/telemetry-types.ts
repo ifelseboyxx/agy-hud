@@ -60,6 +60,8 @@ export interface SessionTelemetry {
   cachePct: number | null;
   ctxUsed: number | null;
   ctxMax: number | null;
+  ctxPctFallback?: number | null;
+  autoCompactOverride?: string | null;
   ctxBudgetDegraded?: boolean;
   compacted?: boolean;
   avgTps?: number | null;

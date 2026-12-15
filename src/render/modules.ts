@@ -38,6 +38,7 @@ import {
   buildPerfSegments,
   fitPerfCapsule,
   fmtDuration,
+  formatCompactionBadge,
   formatContextCapacity,
   resolveContextDisplay,
 } from './telemetry-format.ts';
@@ -87,13 +88,19 @@ function resolveContextPct(data: StatusLineData, telemetry: SessionTelemetry | n
   return resolveContextDisplay(data.context_window, telemetry)?.pct ?? null;
 }
 
-function formatCompactContextTail(data: StatusLineData, telemetry: SessionTelemetry | null): string {
+function formatCompactContextTail(
+  data: StatusLineData,
+  telemetry: SessionTelemetry | null,
+  includeCompaction = true,
+): string {
   const ctxPct = resolveContextPct(data, telemetry);
   if (ctxPct === null) {
     return '';
   }
   const pctStr = ctxPct > 0 && ctxPct < 1 ? `${ctxPct.toFixed(1)}%` : `${ctxPct.toFixed(0)}%`;
-  return `${GRAY}Ctx ${colorForUsedPct(ctxPct)}${BOLD}${pctStr}${RESET}`;
+  const cmpStr = includeCompaction ? formatCompactionBadge(telemetry) : '';
+  const cmpPart = cmpStr.length > 0 ? ` ${cmpStr}` : '';
+  return `${GRAY}Ctx ${colorForUsedPct(ctxPct)}${BOLD}${pctStr}${RESET}${cmpPart}`;
 }
 
 export function buildModeLine(data: StatusLineData, cliSettings: CliSettings = {}, options?: ModeLineOptions): string {
@@ -207,15 +214,19 @@ function buildIdentityLine(ctx: HudModuleRenderContext): string {
   }
 
   if (!config.lines.includes('usage')) {
-    const tryAppendTail = (token: string): void => {
-      if (token.length === 0) return;
+    const tryAppendTail = (token: string): boolean => {
+      if (token.length === 0) return false;
       const candidate = ` ${[...parts, token].join(sep)}`;
       if (visibleLen(candidate) <= budget) {
         parts.push(token);
+        return true;
       }
+      return false;
     };
     if (config.segments.context) {
-      tryAppendTail(formatCompactContextTail(data, telemetry));
+      if (!tryAppendTail(formatCompactContextTail(data, telemetry, true))) {
+        tryAppendTail(formatCompactContextTail(data, telemetry, false));
+      }
     }
     if (config.segments.quota) {
       tryAppendTail(formatCompactPrimaryQuotaTail(data, options?.nowSec ?? Date.now() / 1000));
@@ -265,7 +276,9 @@ export function buildUsageLine(
       const pctColor = colorForUsedPct(ctxPct);
       const capStr = termWidth >= CTX_CAPACITY_MIN_WIDTH ? formatContextCapacity(data.context_window, telemetry) : '';
       const capPart = capStr.length > 0 ? ` ${capStr}` : '';
-      items.push(`${GRAY}Context ${renderBar(ctxPct)} ${pctColor}${BOLD}${pctStr}${RESET}${capPart}`);
+      const cmpStr = formatCompactionBadge(telemetry);
+      const cmpPart = cmpStr.length > 0 ? ` ${cmpStr}` : '';
+      items.push(`${GRAY}Context ${renderBar(ctxPct)} ${pctColor}${BOLD}${pctStr}${RESET}${capPart}${cmpPart}`);
     }
   }
 

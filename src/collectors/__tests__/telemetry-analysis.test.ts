@@ -167,7 +167,7 @@ void describe('telemetry analysis: throughput, thinking tokens, cache anomalies,
     assert.equal(manualTel.modelRoles?.[0]?.role, undefined);
   });
 
-  void it('falls back to stdin context_window when genCount is 0 and suppresses Retry badges on canceled terminal generations', () => {
+  void it('falls back to percentage-only stdin context_window when genCount is 0', () => {
     const emptyFallback = evaluateSessionTelemetry({
       rows: [],
       tail: null,
@@ -176,9 +176,12 @@ void describe('telemetry analysis: throughput, thinking tokens, cache anomalies,
       cliSettings: {},
     });
     assert.equal(emptyFallback.genCount, 0);
-    assert.equal(emptyFallback.ctxMax, 1_048_576);
-    assert.equal(emptyFallback.ctxUsed, Math.round(0.38 * 1_048_576));
+    assert.equal(emptyFallback.ctxMax, null);
+    assert.equal(emptyFallback.ctxUsed, null);
+    assert.equal(emptyFallback.ctxPctFallback, 38);
+  });
 
+  void it('suppresses Retry badges and retry stats on canceled terminal generations while preserving succeeded retries', () => {
     // Positive control: succeeded turn with 1 retry surfaces lastRetries = 1
     const okRetry = evaluateSessionTelemetry({
       rows: [makeRow({ retries: 1, retryReasons: { 'rate-limit': 1 } })],
@@ -264,5 +267,214 @@ void describe('telemetry analysis: throughput, thinking tokens, cache anomalies,
     assert.equal(canceledExcluded.cacheAnomalyCount, 0);
     assert.equal(canceledExcluded.avgTps, 80);
     assert.equal(canceledExcluded.peakTps, 80);
+  });
+
+  void it('does not backfill ctxMax from a different prior model when latest row lacks ctxMax while still backfilling same-family rows', () => {
+    const sameFamily = evaluateSessionTelemetry({
+      rows: [
+        makeRow({ modelEnum: 1525, modelKey: 'Gemini 4 Hydrogen (High)', ctxUsed: 100_000, ctxMax: 512_000 }),
+        makeRow({ modelEnum: 1528, modelKey: 'Gemini 4 Hydrogen (XHigh)', ctxUsed: 120_000, ctxMax: 0 }),
+      ],
+      tail: null,
+      ckpt: null,
+      data: {
+        model: { display_name: 'Gemini 4 Hydrogen (XHigh)' },
+        context_window: { used_percentage: 23.4, context_window_size: 1_048_576 },
+      },
+      cliSettings: {},
+    });
+    assert.equal(sameFamily.ctxMax, 512_000);
+    assert.equal(sameFamily.ctxUsed, 120_000);
+
+    const switchedModel = evaluateSessionTelemetry({
+      rows: [
+        makeRow({ modelEnum: 1525, modelKey: 'Gemini 4 Hydrogen (High)', ctxUsed: 100_000, ctxMax: 512_000 }),
+        makeRow({ modelEnum: 1035, modelKey: 'Claude Sonnet 4.6 (Thinking)', ctxUsed: 120_000, ctxMax: 0 }),
+      ],
+      tail: null,
+      ckpt: null,
+      data: {
+        model: { display_name: 'Claude Sonnet 4.6 (Thinking)' },
+        context_window: { used_percentage: 60.0, context_window_size: 1_000_000 },
+      },
+      cliSettings: {},
+    });
+    assert.equal(switchedModel.ctxMax, null);
+    assert.equal(switchedModel.ctxPctFallback, 60.0);
+  });
+
+  void it('keeps heterogeneous Orchestrator ctxMax locked at min(planner, executor) even when autoCompactOverride matches the larger planner', () => {
+    const orchRows: GenMetadataRow[] = [
+      makeRow({ modelEnum: 1427, modelKey: 'Gemini 4 Carbon (High)', ctxUsed: 120_000, ctxMax: 512_000 }),
+      makeRow({ modelEnum: 1528, modelKey: 'Gemini 4 Hydrogen (XHigh)', ctxUsed: 135_000, ctxMax: 256_000 }),
+      makeRow({ modelEnum: 1427, modelKey: 'Gemini 4 Carbon (High)', ctxUsed: 140_000, ctxMax: 512_000 }),
+    ];
+    const orchTel = evaluateSessionTelemetry({
+      rows: orchRows,
+      tail: { breakdown: null, truncationReason: 0, planModelEnum: 1427, execModelEnum: 1528 },
+      ckpt: null,
+      data: {
+        model: { display_name: 'Orchestrator (Carbon/Hydrogen)' },
+        context_window: { used_percentage: 27.3, context_window_size: 1_048_576 },
+      },
+      cliSettings: {},
+      autoCompactOverride: '512K',
+    });
+    assert.equal(orchTel.ctxMax, 256_000);
+    assert.equal(orchTel.autoCompactOverride, undefined);
+  });
+
+  void it('separates Orchestrator planner and executor by enum even when both share the same display name', () => {
+    const sameNameOrchRows: GenMetadataRow[] = [
+      makeRow({ modelEnum: 1525, modelKey: 'Gemini 4 Hydrogen (High)', ctxUsed: 120_000, ctxMax: 512_000 }),
+      makeRow({ modelEnum: 1530, modelKey: 'Gemini 4 Hydrogen (High)', ctxUsed: 135_000, ctxMax: 256_000 }),
+      makeRow({ modelEnum: 1525, modelKey: 'Gemini 4 Hydrogen (High)', ctxUsed: 140_000, ctxMax: 512_000 }),
+    ];
+    const orchTel = evaluateSessionTelemetry({
+      rows: sameNameOrchRows,
+      tail: { breakdown: null, truncationReason: 0, planModelEnum: 1525, execModelEnum: 1530 },
+      ckpt: null,
+      data: {
+        model: { display_name: 'Orchestrator (Hydrogen/Hydrogen)' },
+        context_window: { used_percentage: 27.3, context_window_size: 1_048_576 },
+      },
+      cliSettings: {},
+      autoCompactOverride: '512K',
+    });
+    assert.equal(orchTel.ctxMax, 256_000);
+    assert.equal(orchTel.autoCompactOverride, undefined);
+    assert.equal(orchTel.modelRoles?.length, 2);
+    assert.equal(orchTel.modelRoles?.find((r) => r.role === 'planner')?.lastCtxMax, 512_000);
+    assert.equal(orchTel.modelRoles?.find((r) => r.role === 'executor')?.lastCtxMax, 256_000);
+  });
+
+  void it('recovers model family from known modelEnum when a cached row carries an unresolved placeholder modelKey', () => {
+    const sameFamily = evaluateSessionTelemetry({
+      rows: [makeRow({ modelEnum: 1525, modelKey: 'MODEL_PLACEHOLDER_M999', ctxUsed: 120_000, ctxMax: 512_000 })],
+      tail: null,
+      ckpt: null,
+      data: {
+        model: { display_name: 'Gemini 4 Hydrogen (XHigh)' },
+        context_window: { used_percentage: 23.4, context_window_size: 1_048_576 },
+      },
+      cliSettings: {},
+    });
+    assert.equal(sameFamily.ctxMax, 512_000);
+
+    const switched = evaluateSessionTelemetry({
+      rows: [makeRow({ modelEnum: 1525, modelKey: 'MODEL_PLACEHOLDER_M999', ctxUsed: 120_000, ctxMax: 512_000 })],
+      tail: null,
+      ckpt: null,
+      data: {
+        model: { display_name: 'Claude Sonnet 4.6 (Thinking)' },
+        context_window: { used_percentage: 60.0, context_window_size: 1_000_000 },
+      },
+      cliSettings: {},
+    });
+    assert.equal(switched.ctxMax, null);
+    assert.equal(switched.ctxPctFallback, 60.0);
+  });
+
+  void it('skips raw-string ctxMax backfill for >512-char modelKey rows without quadratic string normalization', () => {
+    const normalBackfill = evaluateSessionTelemetry({
+      rows: [
+        makeRow({ modelEnum: undefined, modelKey: 'MODEL_PLACEHOLDER_M999', ctxUsed: 100_000, ctxMax: 512_000 }),
+        makeRow({ modelEnum: undefined, modelKey: 'MODEL_PLACEHOLDER_M999', ctxUsed: 120_000, ctxMax: 0 }),
+      ],
+      tail: null,
+      ckpt: null,
+      data: { context_window: { used_percentage: 23.4, context_window_size: 1_048_576 } },
+      cliSettings: {},
+    });
+    assert.equal(normalBackfill.ctxMax, 512_000);
+
+    const hugeName = `M${'x'.repeat(2_000)}`;
+    const rows: GenMetadataRow[] = [
+      makeRow({ modelEnum: undefined, modelKey: hugeName, ctxUsed: 100_000, ctxMax: 512_000 }),
+      ...Array.from({ length: 40 }, () =>
+        makeRow({ modelEnum: undefined, modelKey: hugeName, ctxUsed: 120_000, ctxMax: 0 }),
+      ),
+    ];
+    const startedMs = performance.now();
+    const res = evaluateSessionTelemetry({
+      rows,
+      tail: null,
+      ckpt: null,
+      data: { context_window: { used_percentage: 23.4, context_window_size: 1_048_576 } },
+      cliSettings: {},
+    });
+    const elapsedMs = performance.now() - startedMs;
+    assert.equal(res.ctxMax, null);
+    assert.equal(res.ctxPctFallback, 23.4);
+    assert.ok(elapsedMs < 100, `expected bounded scan < 100ms, took ${elapsedMs.toFixed(1)}ms`);
+  });
+
+  void it('rejects cross-row ctxMax backfill when either row lacks model identity while keeping latest row own ctxMax', () => {
+    const run = (rows: GenMetadataRow[], data: Record<string, unknown> = {}) =>
+      evaluateSessionTelemetry({ rows, tail: null, ckpt: null, data, cliSettings: {} });
+    const ctx60 = { context_window: { used_percentage: 60, context_window_size: 1_000_000 } };
+    const noId = { modelEnum: undefined, modelKey: undefined };
+
+    assert.equal(run([makeRow({ ...noId, ctxUsed: 120_000, ctxMax: 512_000 })]).ctxMax, 512_000);
+    const priorNoId = run(
+      [
+        makeRow({ ...noId, ctxUsed: 100_000, ctxMax: 512_000 }),
+        makeRow({ modelEnum: 1035, modelKey: 'Claude Sonnet 4.6 (Thinking)', ctxUsed: 120_000, ctxMax: 0 }),
+      ],
+      { model: { display_name: 'Claude Sonnet 4.6 (Thinking)' }, ...ctx60 },
+    );
+    assert.deepEqual([priorNoId.ctxMax, priorNoId.ctxPctFallback], [null, 60]);
+
+    const latestNoId = run(
+      [
+        makeRow({ modelEnum: 1525, modelKey: 'Gemini 4 Hydrogen (High)', ctxUsed: 100_000, ctxMax: 512_000 }),
+        makeRow({ ...noId, ctxUsed: 120_000, ctxMax: 0 }),
+      ],
+      ctx60,
+    );
+    assert.deepEqual([latestNoId.ctxMax, latestNoId.ctxPctFallback], [null, 60]);
+
+    const bothNoId = run(
+      [makeRow({ ...noId, ctxUsed: 100_000, ctxMax: 512_000 }), makeRow({ ...noId, ctxUsed: 120_000, ctxMax: 0 })],
+      ctx60,
+    );
+    assert.equal(bothNoId.ctxMax, null);
+  });
+
+  void it('tracks latest Orchestrator per-role ctxMax across display-name changes and never borrows unrelated rows', () => {
+    const tail = { breakdown: null, truncationReason: 0, planModelEnum: 1427, execModelEnum: 1528 };
+    const run = (rows: GenMetadataRow[], usedPct?: number) =>
+      evaluateSessionTelemetry({
+        rows,
+        tail,
+        ckpt: null,
+        data: {
+          model: { display_name: 'Orchestrator (Carbon/Hydrogen)' },
+          ...(usedPct !== undefined
+            ? { context_window: { used_percentage: usedPct, context_window_size: 1_048_576 } }
+            : {}),
+        },
+        cliSettings: {},
+      });
+    const plan = (ctxMax: number, modelKey = 'Gemini 4 Carbon (High)') =>
+      makeRow({ modelEnum: 1427, modelKey, ctxUsed: 100_000, ctxMax });
+    const exec = (ctxMax: number) =>
+      makeRow({ modelEnum: 1528, modelKey: 'Gemini 4 Hydrogen (XHigh)', ctxUsed: 110_000, ctxMax });
+
+    const renamed = run([plan(200_000, 'MODEL_PLACEHOLDER_M427'), plan(512_000), exec(300_000)]);
+    const planner = renamed.modelRoles?.find((r) => r.role === 'planner');
+    assert.deepEqual(
+      [renamed.ctxMax, renamed.modelRoles?.length, planner?.model, planner?.genCount, planner?.lastCtxMax],
+      [300_000, 2, 'Gemini 4 Carbon (High)', 2, 512_000],
+    );
+
+    const zeroRoles = run(
+      [makeRow({ modelEnum: 1035, modelKey: 'Claude Sonnet 4.6 (Thinking)', ctxMax: 200_000 }), plan(0), exec(0)],
+      40,
+    );
+    assert.deepEqual([zeroRoles.ctxMax, zeroRoles.ctxPctFallback], [null, 40]);
+    assert.equal(run([plan(512_000)]).ctxMax, 512_000);
+    const missingExec = run([plan(512_000), exec(0)], 35);
+    assert.deepEqual([missingExec.ctxMax, missingExec.ctxPctFallback], [null, 35]);
   });
 });

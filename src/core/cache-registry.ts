@@ -3,10 +3,10 @@ export const PROC_CACHE_FILE: string = 'agy_hud_proc.json';
 export const SESSIONS_CACHE_FILE: string = 'agy_hud_sessions.json';
 export const RODB_SWEEP_CACHE_FILE: string = 'agy_hud_rodb_sweep.json';
 export const READONLY_DB_TEMP_PREFIX: string = 'agy-hud-rodb-';
-export const TELEMETRY_CACHE_VERSION: number = 4;
-// Back-compat (v0.1.2): retain v3 telemetry caches as fallback-only until v0.2.0 so pre-upgrade caches never
-// short-circuit fresh/settled DB reads after TokenBreakdown (1..10) and host byte-approx compaction changes.
-export const LEGACY_TELEMETRY_CACHE_VERSION: number = 3;
+export const TELEMETRY_CACHE_VERSION: number = 5;
+// Back-compat (v0.1.2 / v0.2.2): retain v3/v4 telemetry caches as fallback-only until v0.3.0 so pre-upgrade
+// caches never short-circuit fresh/settled DB reads after model placeholder resolution and TokenBreakdown changes.
+export const LEGACY_TELEMETRY_CACHE_VERSIONS: ReadonlySet<number> = new Set([3, 4]);
 
 export const PROC_LOCK_FILE: string = '.agy_hud_proc.lock';
 export const CLI_SETTINGS_LOCK_FILE: string = '.agy-hud-settings.lock';

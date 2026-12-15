@@ -2,13 +2,13 @@ import { existsSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 
 import {
-  LEGACY_TELEMETRY_CACHE_VERSION,
+  LEGACY_TELEMETRY_CACHE_VERSIONS,
   TELEMETRY_CACHE_VERSION,
   telemetryCacheFileName,
 } from '../core/cache-registry.ts';
 import { EXTENDED_CONTEXT_BREAKDOWN_KEYS } from '../core/context-breakdown.ts';
 import { readRegularJsonObjectSync, writeBoundedPrivateJsonCache } from '../core/fs-utils.ts';
-import { isFiniteNum, isPlainObject } from '../core/guards.ts';
+import { isFiniteNum, isNonNegativeSafeInt, isPlainObject } from '../core/guards.ts';
 import { resolveCliSubdirFile, resolveConversationId, sanitizeSessionId } from '../core/safe-path.ts';
 import type { CliSettings, SessionTelemetry, StatusLineData, TailStepPhase } from '../types.ts';
 import { MAX_ACTIVITY_CACHE_BYTES } from './activity-cache.ts';
@@ -45,6 +45,7 @@ export interface LoadSessionTelemetryOptions {
   readonly onBeforePostTagCheck?: () => void;
   readonly deadlineMs?: number;
   readonly maxCopyBytes?: number;
+  readonly autoCompactOverride?: string | null;
 }
 
 interface DbLoadResult {
@@ -213,7 +214,7 @@ function isOptionalFiniteNum(val: unknown): boolean {
 }
 
 // Back-compat (v0.1.2): allow optional extended TokenBreakdown keys only for legacy v3 fallback caches;
-// remove allowLegacyOptional when LEGACY_TELEMETRY_CACHE_VERSION is retired in v0.2.0.
+// remove allowLegacyOptional when v3 is retired from LEGACY_TELEMETRY_CACHE_VERSIONS in v0.3.0.
 function isBreakdownCounts(val: unknown, allowLegacyOptional: boolean): val is ContextBreakdownCounts {
   return (
     isPlainObject(val) &&
@@ -242,15 +243,20 @@ function isTailGenExtras(val: unknown, allowLegacyOptional: boolean): val is Tai
 function isGenMetadataRow(value: unknown): value is GenMetadataRow {
   return (
     isPlainObject(value) &&
-    isFiniteNum(value.in) &&
-    isFiniteNum(value.out) &&
-    isFiniteNum(value.cw) &&
-    isFiniteNum(value.cr) &&
+    isNonNegativeSafeInt(value.in) &&
+    isNonNegativeSafeInt(value.out) &&
+    isNonNegativeSafeInt(value.cw) &&
+    isNonNegativeSafeInt(value.cr) &&
     isFiniteNum(value.ttft) &&
     isFiniteNum(value.stream) &&
-    isFiniteNum(value.ctxUsed) &&
-    isFiniteNum(value.ctxMax) &&
+    isNonNegativeSafeInt(value.ctxUsed) &&
+    isNonNegativeSafeInt(value.ctxMax) &&
     (value.stepIdx === undefined || isFiniteNum(value.stepIdx)) &&
+    (value.minStepIdx === undefined || isFiniteNum(value.minStepIdx)) &&
+    (value.think === undefined || isNonNegativeSafeInt(value.think)) &&
+    (value.resp === undefined || isNonNegativeSafeInt(value.resp)) &&
+    (value.modelKey === undefined || typeof value.modelKey === 'string') &&
+    (value.modelEnum === undefined || (isFiniteNum(value.modelEnum) && Number.isSafeInteger(value.modelEnum))) &&
     (value.canceled === undefined || typeof value.canceled === 'boolean')
   );
 }
@@ -287,16 +293,16 @@ function readTelemetryCache(
   };
   const parsed = readRegularJsonObjectSync(cacheFile, MAX_ACTIVITY_CACHE_BYTES, { requirePrivateMode: true });
   if (parsed === null) return empty;
-  const isLegacy = parsed.v === LEGACY_TELEMETRY_CACHE_VERSION;
+  const isLegacy = typeof parsed.v === 'number' && LEGACY_TELEMETRY_CACHE_VERSIONS.has(parsed.v);
   if (parsed.v !== TELEMETRY_CACHE_VERSION && !isLegacy) return empty;
   const versionTag = typeof parsed.versionTag === 'string' && parsed.versionTag.length > 0 ? parsed.versionTag : null;
   const rows = parseCachedRows(parsed.rows);
   if (versionTag === null || rows === null) return empty;
-  const tail = isTailGenExtras(parsed.tail, isLegacy) ? parsed.tail : null;
+  const tail = isTailGenExtras(parsed.tail, parsed.v === 3) ? parsed.tail : null;
   const ckpt = isCompactionCheckpoint(parsed.ckpt) ? parsed.ckpt : null;
   const stepTiming = isStepTimingCache(parsed.stepTiming) ? parsed.stepTiming : null;
   const tailStepPhase = parseTailStepPhase(parsed.tailStepPhase);
-  // Legacy v3 entries only satisfy fallback reads (cacheOnly / transient DB failure); fresh & settled hits require v4.
+  // Legacy v3/v4 entries only satisfy fallback reads (cacheOnly / transient DB failure); fresh & settled hits require v5.
   const settled = !isLegacy && parsed.settled === true;
   const hit = acceptAnyValid
     ? true
@@ -398,10 +404,16 @@ function loadDbRows(
 
   let loaded: DbLoadResult | null;
   try {
-    loaded = fetchUpdatedRows(dbPath, cached.rows, cached.legacy ? null : cached.tail, cached.stepTiming, {
-      deadlineMs: options?.deadlineMs,
-      maxCopyBytes: options?.maxCopyBytes,
-    });
+    loaded = fetchUpdatedRows(
+      dbPath,
+      cached.legacy ? {} : cached.rows,
+      cached.legacy ? null : cached.tail,
+      cached.stepTiming,
+      {
+        deadlineMs: options?.deadlineMs,
+        maxCopyBytes: options?.maxCopyBytes,
+      },
+    );
   } catch {
     return cached.valid ? cachedLookupToResult(cached) : { ...empty, dbReadFailed: true };
   }
@@ -446,6 +458,7 @@ export function loadSessionTelemetryFromRoot(
     stepTiming: loaded.stepTiming,
     tailStepPhase: loaded.tailStepPhase,
     dbReadFailed: loaded.dbReadFailed,
+    autoCompactOverride: options?.autoCompactOverride ?? null,
   });
 }
 

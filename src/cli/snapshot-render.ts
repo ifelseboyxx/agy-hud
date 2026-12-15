@@ -139,7 +139,12 @@ function formatTelemetryStripLines(
 ): string[] {
   const tel = snapshot.telemetry;
   const hasMetadata =
-    tel.genCount > 0 || tel.ctxUsed !== null || tel.tps !== null || tel.ttft !== null || tel.cachePct !== null;
+    tel.genCount > 0 ||
+    tel.ctxUsed !== null ||
+    tel.ctxPctFallback != null ||
+    tel.tps !== null ||
+    tel.ttft !== null ||
+    tel.cachePct !== null;
   const cost = snapshot.cost ?? null;
   if (!hasMetadata && cost === null) return [];
 

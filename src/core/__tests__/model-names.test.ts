@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  canonicalizeModelFamily,
   normalizeResponseModelSlug,
   resolveGenModelDisplayName,
   resolveKnownModelPlaceholder,
@@ -63,5 +64,32 @@ void describe('clean-room model placeholder and slug normalization', () => {
       }),
       'MODEL_PLACEHOLDER_M999',
     );
+  });
+
+  void it('falls back to known modelEnum or slug when displayName is an unresolved placeholder or numeric enum', () => {
+    assert.equal(
+      resolveGenModelDisplayName({
+        displayName: 'MODEL_PLACEHOLDER_M999',
+        modelEnum: 1525,
+      }),
+      'Gemini 4 Hydrogen (High)',
+    );
+    assert.equal(
+      resolveGenModelDisplayName({
+        displayName: '1525',
+      }),
+      'Gemini 4 Hydrogen (High)',
+    );
+    assert.equal(
+      resolveGenModelDisplayName({
+        displayName: 'MODEL_PLACEHOLDER_M999',
+        modelEnum: 1999,
+      }),
+      'MODEL_PLACEHOLDER_M999',
+    );
+  });
+
+  void it('strips ANSI escape sequences inside canonicalizeModelFamily', () => {
+    assert.equal(canonicalizeModelFamily('\x1b[2JGemini 4 Hydrogen (High)'), 'g4 hydrogen');
   });
 });

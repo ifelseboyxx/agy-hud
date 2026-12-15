@@ -107,7 +107,7 @@ void describe('post-compact telemetry detection', () => {
     assert.ok(formatContextCapacity(staleStdin.context_window, compactedTel).includes('(~26k/512k)'));
 
     const cachedJson = JSON.parse(readFileSync(cacheFile, 'utf8')) as { v?: number; ckpt?: { idx?: number } };
-    assert.equal(cachedJson.v, 4);
+    assert.equal(cachedJson.v, 5);
     assert.equal(cachedJson.ckpt?.idx, 156);
 
     // Next user turn adds gen_metadata row with stepIdx=157 > ckpt.idx=156.
@@ -183,12 +183,12 @@ void describe('post-compact telemetry detection', () => {
     assert.equal(tel.compacted, false);
     assert.equal(tel.ctxUsed, 2000);
 
-    // Locked SQLite ctxMax (e.g. Orchestrator 256k budget) must NOT revert to stdin 1M window when ctxUsed is null
+    // Missing ctxUsed must NOT revert to stdin 1M window or fabricate token capacity from used_percentage * ctxMax
     const lockedCap = formatContextCapacity(
       { context_window_size: 1_048_576, used_percentage: 50 },
       { ...tel, genCount: 2, ctxUsed: null, ctxMax: 256_000, compacted: false },
     );
-    assert.ok(lockedCap.includes('(128k/256k)'), lockedCap);
+    assert.equal(lockedCap, '');
   });
 
   void it('estimates decoded CortexStepCheckpoint summary and captured texts with host byte approximation', () => {

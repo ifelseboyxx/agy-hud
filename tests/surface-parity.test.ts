@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, it } from 'node:test';
 
 import { runSnapshotCommand } from '../src/cli/snapshot.ts';
+import { encodeFieldBytes, encodeFieldVarint } from '../src/collectors/__tests__/proto-wire-test-helpers.ts';
 import { loadTranscriptActivity } from '../src/collectors/activity.ts';
 import { writeSnapshotEnvelope } from '../src/collectors/snapshot-envelope.ts';
 import { runHudRender } from '../src/hud-runner.ts';
@@ -437,5 +439,55 @@ void describe('3-surface CLI activity parity contract', () => {
         return true;
       },
     );
+  });
+
+  void it('keeps live HUD, OSC 8 Markdown, and CLI snapshot aligned on SQLite ctxMax when stdin model contains CSI escapes', () => {
+    const f = createParityFixture('parity-ansi-model-1111', false);
+    const convDir = path.join(f.cliHome, 'conversations');
+    mkdirSync(convDir, { recursive: true });
+    const enc = new TextEncoder();
+    const usage = [...encodeFieldVarint(2, 5_000), ...encodeFieldVarint(3, 200), ...encodeFieldVarint(5, 115_000)];
+    const ctxWin = [...encodeFieldVarint(1, 120_000), ...encodeFieldVarint(4, 512_000)];
+    const blob = new Uint8Array(
+      encodeFieldBytes(1, [
+        ...encodeFieldVarint(3, 1525),
+        ...encodeFieldBytes(4, usage),
+        ...encodeFieldBytes(9, encodeFieldBytes(10, ctxWin)),
+        ...encodeFieldBytes(21, [...enc.encode('Gemini 4 Hydrogen (High)')]),
+      ]),
+    );
+    const db = new DatabaseSync(path.join(convDir, `${f.convId}.db`));
+    try {
+      db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)');
+      db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(0, blob);
+    } finally {
+      db.close();
+    }
+
+    const data: StatusLineData = {
+      ...f.data,
+      model: { display_name: '\x1b[2JGemini 4 Hydrogen (High)' },
+      context_window: { used_percentage: 23.4, context_window_size: 1_048_576 },
+    };
+    const hudLines = runHudRender(f.cliHome, data, {
+      nowSec: (f.nowMs + 1_000) / 1000,
+      agyPid: 4242,
+      bypass: false,
+      cliMode: '',
+      branch: 'main',
+      todos: null,
+      hudConfig: { preset: 'full', osc8Links: true, lines: ['identity', 'usage', 'activity'] },
+      env: { TERM: 'xterm-256color' },
+    }).map(stripAnsi);
+    const markdown = readFileSync(f.mdPath, 'utf8');
+    const cliText = runSnapshotCommand(['--session', f.convId, '--no-color'], {
+      cliHome: f.cliHome,
+      cwd: f.wsDir,
+      nowMs: f.nowMs + 1_000,
+    }).output;
+
+    assert.ok(hudLines.join('\n').includes('(120k/512k)'), hudLines.join('\n'));
+    assert.ok(markdown.includes('120k/512k'), markdown);
+    assert.ok(cliText.includes('120k/512k'), cliText);
   });
 });
