@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-15
+
+### Highlights
+
+- Align live HUD, OSC 8 Markdown, and `agy-hud snapshot` Context Budget reconciliation with Antigravity CLI `v1.5.30+` effective auto-compaction ceilings, including exact `BigInt` floor validation for `AGY_CLI_AUTO_COMPACT_OVERRIDE`, corroborated `/resume` override adoption and unset degradation, `/model` switch fail-closed fallback, and verified `Override <label>` provenance in Markdown and CLI snapshots.
+- Display completed session compaction counts (`cmp:N`) inline on the live HUD `Context` bar and `zen` tail, degrading cleanly on narrow panes while staying aligned with `Compacted ×N` in Markdown and CLI snapshots.
+- Upgrade the telemetry cache schema to `v5` (retaining `v3`/`v4` as fallback-only) to re-decode unresolved `MODEL_PLACEHOLDER_*` rows, isolate Orchestrator per-role `ctxMax` by model enum, unify bounded model-name sanitization across all three surfaces, and enforce safe-integer and filename-bound envelope `convId` checks.
+
+### Added
+
+- **hud**: align context budget with host ceiling and show compaction count ([d2926d6](https://github.com/ifelseboyxx/agy-hud/commit/d2926d624faef376a7e69c5f337ff9364fed2257))
+
 ## [v0.2.2] - 2026-12-10
 
 ### Highlights
@@ -120,7 +132,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Configuration, Profiles & Safe Installer (`dist/cli.mjs`, `scripts/install.mjs`)**: Interactive two-tier `configure -i` TUI, deterministic offline `preview`, sanitized `export-profile` / `import-profile`, unified `/hud` skill, read-only `doctor` CLI storage health diagnostics, ownership-gated `wire` / `unwire` / `--purge`, and atomic rollback on failure.
 - **Zero-Build Distribution & Release Pipeline**: Standalone 5-file `dist/` build with `100755` executable modes, `pnpm dist:check`, `pnpm validate:plugin`, and zero-dependency `pnpm release` workflow (`prepare` / `tag` / `notes`).
 
-[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.3.0...HEAD
+[v0.3.0]: https://github.com/ifelseboyxx/agy-hud/compare/v0.2.2...v0.3.0
 [v0.2.2]: https://github.com/ifelseboyxx/agy-hud/compare/v0.2.1...v0.2.2
 [v0.2.1]: https://github.com/ifelseboyxx/agy-hud/compare/v0.2.0...v0.2.1
 [v0.2.0]: https://github.com/ifelseboyxx/agy-hud/compare/v0.1.5...v0.2.0
