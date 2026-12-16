@@ -34,11 +34,18 @@ export type ReplaceStagedFileHandler = (
   defaultReplace: (src: string, dst: string) => void,
 ) => void;
 
+export type TouchFileTimesHandler = (
+  filePath: string,
+  stamp: Date,
+  defaultTouch: (targetPath: string, ts: Date) => void,
+) => void;
+
 export interface PublishStagingOptions {
   readonly lockPath?: string;
   readonly nowMs?: number;
   readonly staleChunkRetentionMs?: number;
   readonly replaceFileSync?: ReplaceStagedFileHandler;
+  readonly touchFileTimesSync?: TouchFileTimesHandler;
 }
 
 export interface PublishStagingResult {
@@ -145,13 +152,10 @@ function retryOnWinFsLockSync(action: () => void): void {
       return;
     } catch (err) {
       const code = getErrCode(err);
-      if (
-        process.platform === 'win32' &&
-        code !== undefined &&
-        RETRYABLE_WIN_FS_CODES.has(code) &&
-        attempt < FS_MAX_RETRIES
-      ) {
-        Atomics.wait(RETRY_SLEEP_CELL, 0, 0, FS_RETRY_DELAY_MS);
+      const retryable =
+        code !== undefined && (code === 'EBUSY' || (process.platform === 'win32' && RETRYABLE_WIN_FS_CODES.has(code)));
+      if (retryable && attempt < FS_MAX_RETRIES) {
+        Atomics.wait(RETRY_SLEEP_CELL, 0, 0, FS_RETRY_DELAY_MS * (attempt + 1));
         continue;
       }
       throw err;
@@ -305,35 +309,46 @@ function collectMissingAncestorsSync(resolvedTarget: string, orderedRelFiles: re
   return missing;
 }
 
-function pruneOwnedChunksDirSync(
-  targetRoot: string,
-  chunksDir: string,
-  publishedComparePaths: ReadonlySet<string>,
-  publishedIdentities: ReadonlySet<string>,
-  priorReferencedChunks: ReadonlySet<string>,
-  nowMs: number,
-  retentionMs: number,
-  removed: string[],
-): void {
+function touchFileTimesDefaultSync(filePath: string, stamp: Date): void {
+  utimesSync(filePath, stamp, stamp);
+}
+
+interface PruneContext {
+  readonly targetRoot: string;
+  readonly publishedComparePaths: ReadonlySet<string>;
+  readonly publishedIdentities: ReadonlySet<string>;
+  readonly priorReferencedChunks: ReadonlySet<string>;
+  readonly nowMs: number;
+  readonly retentionMs: number;
+  readonly removed: string[];
+  readonly pruneWarnings: string[];
+  readonly touchFileTimes: (filePath: string, stamp: Date) => void;
+}
+
+function pruneOwnedChunksDirSync(chunksDir: string, ctx: PruneContext): void {
   for (const entry of readdirSync(chunksDir, { withFileTypes: true })) {
     if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.toLowerCase().endsWith('.mjs')) continue;
     const abs = path.join(chunksDir, entry.name);
     const st = lstatIfPresentSync(abs);
-    if (isPublishedArtifact(abs, st, publishedComparePaths, publishedIdentities)) continue;
+    if (isPublishedArtifact(abs, st, ctx.publishedComparePaths, ctx.publishedIdentities)) continue;
 
-    if (retentionMs > 0 && priorReferencedChunks.has(toComparePath(abs))) {
-      const stamp = new Date(nowMs);
+    if (ctx.retentionMs > 0 && ctx.priorReferencedChunks.has(toComparePath(abs))) {
+      const stamp = new Date(ctx.nowMs);
       try {
-        utimesSync(abs, stamp, stamp);
-      } catch {
-        // Keep chunk even if timestamp update fails.
+        retryOnWinFsLockSync(() => {
+          ctx.touchFileTimes(abs, stamp);
+        });
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        const rel = toPosixPath(path.relative(ctx.targetRoot, abs));
+        ctx.pruneWarnings.push(`Published successfully, but failed to refresh chunk mtime (${rel}): ${detail}`);
       }
       continue;
     }
-    if (retentionMs > 0 && st !== null && nowMs - st.mtimeMs < retentionMs) continue;
+    if (ctx.retentionMs > 0 && st !== null && ctx.nowMs - st.mtimeMs < ctx.retentionMs) continue;
 
     rmSync(abs, { force: true, maxRetries: FS_MAX_RETRIES, retryDelay: FS_RETRY_DELAY_MS });
-    removed.push(toPosixPath(path.relative(targetRoot, abs)));
+    ctx.removed.push(toPosixPath(path.relative(ctx.targetRoot, abs)));
   }
 
   if (readdirSync(chunksDir).length === 0) {
@@ -343,38 +358,21 @@ function pruneOwnedChunksDirSync(
   }
 }
 
-function pruneStaleOwnedArtifactsSync(
-  targetRoot: string,
-  publishedComparePaths: ReadonlySet<string>,
-  publishedIdentities: ReadonlySet<string>,
-  priorReferencedChunks: ReadonlySet<string>,
-  nowMs: number,
-  retentionMs: number,
-  removed: string[],
-): void {
-  for (const entry of readdirSync(targetRoot, { withFileTypes: true })) {
-    const abs = path.join(targetRoot, entry.name);
+function pruneStaleOwnedArtifactsSync(ctx: PruneContext): void {
+  for (const entry of readdirSync(ctx.targetRoot, { withFileTypes: true })) {
+    const abs = path.join(ctx.targetRoot, entry.name);
     if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) {
-      if (matchesOwnedName(targetRoot, entry.name, OWNED_CHUNKS_DIR)) {
-        pruneOwnedChunksDirSync(
-          targetRoot,
-          abs,
-          publishedComparePaths,
-          publishedIdentities,
-          priorReferencedChunks,
-          nowMs,
-          retentionMs,
-          removed,
-        );
+      if (matchesOwnedName(ctx.targetRoot, entry.name, OWNED_CHUNKS_DIR)) {
+        pruneOwnedChunksDirSync(abs, ctx);
       }
       continue;
     }
-    if (!entry.isFile() || !isOwnedTopLevelFile(targetRoot, entry.name)) continue;
+    if (!entry.isFile() || !isOwnedTopLevelFile(ctx.targetRoot, entry.name)) continue;
     const st = lstatIfPresentSync(abs);
-    if (isPublishedArtifact(abs, st, publishedComparePaths, publishedIdentities)) continue;
+    if (isPublishedArtifact(abs, st, ctx.publishedComparePaths, ctx.publishedIdentities)) continue;
     rmSync(abs, { force: true, maxRetries: FS_MAX_RETRIES, retryDelay: FS_RETRY_DELAY_MS });
-    removed.push(toPosixPath(path.relative(targetRoot, abs)));
+    ctx.removed.push(toPosixPath(path.relative(ctx.targetRoot, abs)));
   }
 }
 
@@ -395,6 +393,13 @@ export function publishStagingDirSync(
       options.replaceFileSync(srcPath, dstPath, renameStagedFileSync);
     } else {
       renameStagedFileSync(srcPath, dstPath);
+    }
+  };
+  const touchFileTimes = (filePath: string, stamp: Date): void => {
+    if (options.touchFileTimesSync) {
+      options.touchFileTimesSync(filePath, stamp, touchFileTimesDefaultSync);
+    } else {
+      touchFileTimesDefaultSync(filePath, stamp);
     }
   };
 
@@ -443,15 +448,17 @@ export function publishStagingDirSync(
     const removedFiles: string[] = [];
     const pruneWarnings: string[] = [];
     try {
-      pruneStaleOwnedArtifactsSync(
-        resolvedTarget,
+      pruneStaleOwnedArtifactsSync({
+        targetRoot: resolvedTarget,
         publishedComparePaths,
         publishedIdentities,
         priorReferencedChunks,
         nowMs,
         retentionMs,
-        removedFiles,
-      );
+        removed: removedFiles,
+        pruneWarnings,
+        touchFileTimes,
+      });
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       pruneWarnings.push(`Published successfully, but stale artifact cleanup failed: ${detail}`);

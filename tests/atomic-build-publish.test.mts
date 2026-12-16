@@ -445,4 +445,49 @@ void describe('publishStagingDirSync', async () => {
     const referencedChunk = readFileSync(path.join(targetDir, 'cli.mjs'), 'utf8').trim();
     assert.equal(existsSync(path.join(targetDir, 'chunks', referencedChunk)), true);
   });
+
+  await it('retries transient chunk mtime lock errors and warns if retries are exhausted', () => {
+    const root = tracker.makeTempDir('agy-hud-publish-utimes-retry-');
+    const targetDir = path.join(root, 'dist');
+    const staging1 = path.join(root, 'staging1');
+    const staging2 = path.join(root, 'staging2');
+    const [yesterdayMs, t0] = [Date.now() - 86_400_000, Date.now()];
+    writeTree(targetDir, {
+      'cli.mjs': { content: 'import "./chunks/old-aaa.mjs";\n', mtimeMs: yesterdayMs },
+      'chunks/old-aaa.mjs': { content: 'export const v = 1;\n', mtimeMs: yesterdayMs },
+    });
+    writeTree(staging1, {
+      'cli.mjs': { content: 'import "./chunks/new-bbb.mjs";\n' },
+      'chunks/new-bbb.mjs': { content: 'export const v = 2;\n' },
+    });
+
+    let attempts = 0;
+    const first = publishStagingDirSync(staging1, targetDir, {
+      nowMs: t0,
+      staleChunkRetentionMs: 60_000,
+      touchFileTimesSync: (filePath, stamp, defaultTouch) => {
+        attempts += 1;
+        if (attempts <= 2) throw Object.assign(new Error('EBUSY: simulated lock'), { code: 'EBUSY' });
+        defaultTouch(filePath, stamp);
+      },
+    });
+    assert.equal(attempts, 3);
+    assert.deepEqual(first.pruneWarnings, []);
+
+    writeTree(staging2, {
+      'cli.mjs': { content: 'import "./chunks/new-ccc.mjs";\n' },
+      'chunks/new-ccc.mjs': { content: 'export const v = 3;\n' },
+    });
+    const second = publishStagingDirSync(staging2, targetDir, {
+      nowMs: t0 + 10_000,
+      staleChunkRetentionMs: 60_000,
+      touchFileTimesSync: () => {
+        throw Object.assign(new Error('EIO: simulated permanent failure'), { code: 'EIO' });
+      },
+    });
+    assert.equal(existsSync(path.join(targetDir, 'chunks', 'old-aaa.mjs')), true);
+    assert.equal(existsSync(path.join(targetDir, 'chunks', 'new-bbb.mjs')), true);
+    assert.equal(second.pruneWarnings.length, 1);
+    assert.match(second.pruneWarnings[0] ?? '', /chunks\/new-bbb\.mjs/);
+  });
 });

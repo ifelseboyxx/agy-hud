@@ -19,6 +19,7 @@ import {
   type PublishStagingOptions,
   type PublishStagingResult,
   type ReplaceStagedFileHandler,
+  type TouchFileTimesHandler,
 } from './lib/atomic-publish.ts';
 
 export {
@@ -27,6 +28,7 @@ export {
   type PublishStagingOptions,
   type PublishStagingResult,
   type ReplaceStagedFileHandler,
+  type TouchFileTimesHandler,
 };
 
 const DEFAULT_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
