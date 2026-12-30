@@ -16,7 +16,7 @@
 
 [安装](#安装) · [显示效果](#显示效果) · [溢出检视](#溢出检视) · [配置与自定义](#配置与自定义) · [卸载](#卸载) · [配套工具](#配套工具) · [English](README.md)
 
-<img src="assets/preview.png" width="100%" alt="Antigravity CLI 输入框下方的 agy-hud 实时状态栏，展示模式、模型、git 分支、Swarm 计数、性能指标、上下文进度条、配额、工具、Skills、MCP 与待办">
+<img src="assets/preview.png" width="100%" alt="Antigravity CLI 输入框下方的 agy-hud 实时状态栏，展示模式、模型、git 分支、Swarm 计数、性能指标、上下文进度条、配额、工具、Skills、MCP、待办，以及三个外派 Agent 的实时进度">
 <br>
 <sub>Antigravity CLI 输入框下方的默认 <code>full</code> 预设：模型、吞吐延迟、上下文、配额、工具、Skills、MCP、<code>/swarm</code> 与待办进度</sub>
 

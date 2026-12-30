@@ -334,7 +334,7 @@ void describe('CI and Release workflow security and gate contracts', () => {
 });
 
 void describe('preview screenshot HTML generator', () => {
-  void it('renders all 8 live HUD lines without raw ANSI escapes or outer pre whitespace', () => {
+  void it('renders every live HUD line without raw ANSI escapes or outer pre whitespace', () => {
     const html = buildPreviewHtml();
     assert.equal(html.includes(String.fromCharCode(0x1b)), false, 'must convert all ANSI escapes to HTML spans');
     assert.ok(html.includes('accept edits on'));
@@ -352,6 +352,7 @@ void describe('preview screenshot HTML generator', () => {
     assert.ok(html.includes('Skills'));
     assert.ok(html.includes('Swarm'));
     assert.ok(html.includes('Bg Tasks 1'));
+    assert.ok(html.includes('Review workspace changes'), 'shows dispatched agents');
     assert.ok(html.includes('.hud-line { white-space: pre;'));
     assert.equal(/\.hud\s*\{[^}]*white-space:\s*pre/.test(html), false, 'outer .hud must not use white-space: pre');
   });

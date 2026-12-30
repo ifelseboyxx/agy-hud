@@ -16,7 +16,7 @@ Model, readable quotas, throughput, enhanced Git diff stats, USD/CNY cost, activ
 
 [Install](#install) · [What you see](#what-you-see) · [Overflow inspector](#overflow-inspector) · [Configure](#configure) · [Uninstall](#uninstall) · [Companion](#companion-tool) · [简体中文](README.zh-CN.md)
 
-<img src="assets/preview.png" width="100%" alt="agy-hud live terminal statusline below the Antigravity CLI prompt showing mode, model, git branch, swarm count, performance capsule, context bar, quotas, tools, skills, MCP servers, and todos">
+<img src="assets/preview.png" width="100%" alt="agy-hud live terminal statusline below the Antigravity CLI prompt showing mode, model, git branch, swarm count, performance capsule, context bar, quotas, tools, skills, MCP servers, todos, and three dispatched agents with live progress">
 <br>
 <sub>Live <code>full</code> preset below the Antigravity CLI prompt: model, throughput, context, quotas, tools, skills, MCPs, <code>/swarm</code>, and todos</sub>
 
