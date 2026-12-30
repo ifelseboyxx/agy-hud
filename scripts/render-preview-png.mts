@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import type { AgentProgressJob } from '../src/agent-progress-types.ts';
 import { isMainEntry } from '../src/core/fs-utils.ts';
 import { DEFAULT_HUD_CONFIG } from '../src/core/hud-config.ts';
 import { formatHudLines } from '../src/render/format-hud.ts';
@@ -15,30 +16,57 @@ const PREVIEW_TERM_WIDTH = 140;
 const PREVIEW_OSC8_URI = 'file:///preview/agy-hud-snapshot.md';
 const PREVIEW_BASE_SEC = 1_780_000_000.0;
 const VIEWPORT_WIDTH = 980;
-const VIEWPORT_HEIGHT = 504;
+const VIEWPORT_HEIGHT = 562;
 const ANSI_TOKEN_RE = new RegExp(
   `${String.fromCharCode(0x1b)}\\]8;;([^\\x07\\x1b]*)(?:\\x07|${String.fromCharCode(0x1b)}\\\\)|${String.fromCharCode(0x1b)}\\[([0-9;]*)m|([^${String.fromCharCode(0x1b)}]+)`,
   'g',
 );
 
+// Tomorrow Night, the terminal theme the HUD is used in, so the asset looks like a real session.
 const ANSI_PALETTE: Readonly<Record<number, string>> = {
-  30: '#484f58',
-  31: '#ff7b72',
-  32: '#3fb950',
-  33: '#d29922',
-  34: '#58a6ff',
-  35: '#bc8cff',
-  36: '#39c5cf',
-  37: '#c9d1d9',
-  90: '#7d8590',
-  91: '#ff7b72',
-  92: '#56d364',
-  93: '#e3b341',
-  94: '#79c0ff',
-  95: '#d2a8ff',
-  96: '#56d4dd',
-  97: '#f0f6fc',
+  30: '#4d5057',
+  31: '#d54e53',
+  32: '#b5bd68',
+  33: '#e6c547',
+  34: '#81a2be',
+  35: '#b294bb',
+  36: '#8abeb7',
+  37: '#c5c8c6',
+  90: '#7c8088',
+  91: '#d54e53',
+  92: '#b9ca4a',
+  93: '#e7c547',
+  94: '#7aa6da',
+  95: '#c397d8',
+  96: '#70c0b1',
+  97: '#eaeaea',
 };
+
+/** Fictional dispatched agents, so the asset needs no screenshot of a real session. */
+function dispatchedJobs(nowSec: number): AgentProgressJob[] {
+  const job = (
+    name: string,
+    title: string,
+    action: AgentProgressJob['action'],
+    steps: number,
+    ageSec: number,
+  ): AgentProgressJob => ({
+    name,
+    title,
+    state: 'running',
+    startedAt: nowSec - ageSec,
+    lastAt: nowSec - 1,
+    endedAt: null,
+    action,
+    steps,
+    reason: '',
+  });
+  return [
+    job('CodeBuddy', 'Review workspace changes', { kind: 'read', target: 'diff.patch' }, 7, 75),
+    job('Codex', 'Review the parser', { kind: 'run', target: 'pnpm test' }, 12, 139),
+    job('Kimi', 'Translate release notes', { kind: 'edit', target: 'README.zh-CN.md' }, 5, 47),
+  ];
+}
 
 function renderPreviewHudLines(nowSec: number): string[] {
   const reset5h = new Date((nowSec + (3 * 3600 + 14 * 60)) * 1000).toISOString();
@@ -107,6 +135,7 @@ function renderPreviewHudLines(nowSec: number): string[] {
         { name: 'reviewer', type: 'review', model: 'Gemini 4 Flash', state: 'waiting', ts: nowSec - 30 },
       ],
     },
+    agentProgress: dispatchedJobs(nowSec),
     todos: {
       total: 4,
       completed: 2,
@@ -211,8 +240,8 @@ export function buildPreviewHtml(): string {
     width: ${VIEWPORT_WIDTH}px;
     height: ${VIEWPORT_HEIGHT}px;
     overflow: hidden;
-    background: #0d1117;
-    color: #e6edf3;
+    background: #272a31;
+    color: #dcdfe2;
     font-family: "SF Mono", "JetBrains Mono", Menlo, Monaco, "Cascadia Mono", Consolas, monospace;
     -webkit-font-smoothing: antialiased;
   }
@@ -221,13 +250,13 @@ export function buildPreviewHtml(): string {
     height: ${VIEWPORT_HEIGHT}px;
     display: flex;
     flex-direction: column;
-    background: #0d1117;
-    border: 1px solid #30363d;
+    background: #272a31;
+    border: 1px solid #3a3e46;
   }
   .titlebar {
     height: 35px;
-    background: #161b22;
-    border-bottom: 1px solid #21262d;
+    background: #2d3038;
+    border-bottom: 1px solid #3a3e46;
     display: flex;
     align-items: center;
     padding: 0 14px;
@@ -244,7 +273,7 @@ export function buildPreviewHtml(): string {
     left: 50%;
     transform: translateX(-50%);
     font-size: 12px;
-    color: #7d8590;
+    color: #7c8088;
     letter-spacing: 0.2px;
   }
   .body {
@@ -256,21 +285,21 @@ export function buildPreviewHtml(): string {
   .cli-header { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; }
   .logo-svg { width: 52px; height: 47px; flex-shrink: 0; }
   .cli-meta { display: flex; flex-direction: column; gap: 2px; font-size: 12px; line-height: 1.48; }
-  .cli-title { color: #f0f6fc; font-weight: 700; font-size: 13px; }
-  .cli-model { color: #c9d1d9; }
-  .cli-dir { color: #7d8590; }
+  .cli-title { color: #eaeaea; font-weight: 700; font-size: 13px; }
+  .cli-model { color: #c5c8c6; }
+  .cli-dir { color: #7c8088; }
   .convo { display: flex; flex-direction: column; gap: 9px; font-size: 12px; line-height: 1.52; margin-bottom: 22px; }
-  .user-msg { color: #f0f6fc; }
-  .chevron { color: #56d4dd; font-weight: 700; margin-right: 6px; }
-  .thought { color: #7d8590; font-size: 11.5px; }
-  .reply { color: #c9d1d9; display: flex; flex-direction: column; gap: 4px; }
-  .ok { color: #56d364; font-weight: 700; }
-  .code { color: #79c0ff; }
-  .bullet { color: #7d8590; margin-right: 6px; }
+  .user-msg { color: #eaeaea; }
+  .chevron { color: #70c0b1; font-weight: 700; margin-right: 6px; }
+  .thought { color: #7c8088; font-size: 11.5px; }
+  .reply { color: #c5c8c6; display: flex; flex-direction: column; gap: 4px; }
+  .ok { color: #b9ca4a; font-weight: 700; }
+  .code { color: #7aa6da; }
+  .bullet { color: #7c8088; margin-right: 6px; }
   .prompt-area { margin-top: auto; }
   .prompt-box {
-    border-top: 1px solid #262c36;
-    border-bottom: 1px solid #262c36;
+    border-top: 1px solid #3a3e46;
+    border-bottom: 1px solid #3a3e46;
     padding: 9px 2px;
     font-size: 12.5px;
     display: flex;
