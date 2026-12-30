@@ -1,5 +1,6 @@
 import { loadTodos, loadTranscriptActivity, resolveTranscriptPath } from './collectors/activity.ts';
-import { collectAgentsSummary } from './collectors/agents.ts';
+import { loadAgentProgress } from './collectors/agent-progress.ts';
+import { collectAgentsSummary, createConversationMatcher } from './collectors/agents.ts';
 import { detectGitStatus } from './collectors/git.ts';
 import { detectAgyFlags, detectAgyProcess } from './collectors/proc.ts';
 import { getSessionElapsedSeconds, readCliSettings, readHudConfig } from './collectors/settings.ts';
@@ -100,6 +101,10 @@ function resolveRenderHudConfig(baseConfig: HudConfig, override?: Partial<HudCon
   };
 }
 
+function resolveSessionDir(data: StatusLineData): string | undefined {
+  return nonEmptyStr(data.workspace?.current_dir) ?? nonEmptyStr(data.workspace?.project_dir) ?? nonEmptyStr(data.cwd);
+}
+
 function resolveHudGitInfo(
   cliHome: string,
   data: StatusLineData,
@@ -114,8 +119,7 @@ function resolveHudGitInfo(
   if (options?.branch !== undefined) {
     return { branch: options.branch, dirty: Boolean(options.dirty ?? data.vcs?.dirty) };
   }
-  const curDir =
-    nonEmptyStr(data.workspace?.current_dir) ?? nonEmptyStr(data.workspace?.project_dir) ?? nonEmptyStr(data.cwd) ?? '';
+  const curDir = resolveSessionDir(data) ?? '';
   if (collectors?.detectGitStatus !== undefined) {
     return collectors.detectGitStatus(cliHome, curDir, data.vcs);
   }
@@ -223,6 +227,9 @@ export function runHudRender(cliHome: string, data: StatusLineData, options?: Re
         ? getSessionElapsedSeconds(cliHome, rawConvId, effectiveData)
         : null;
 
+  const isOwnSession = createConversationMatcher(cliHome, effectiveData);
+  const agentProgress = loadAgentProgress(resolveSessionDir(effectiveData), isOwnSession, nowSec, env);
+
   const renderFrame = (allowOsc8: boolean): string[] => {
     const activeTarget = allowOsc8 ? osc8Target : null;
     const activityLineOptions: ActivityLineFormatOptions | undefined =
@@ -250,6 +257,7 @@ export function runHudRender(cliHome: string, data: StatusLineData, options?: Re
       activity,
       agentsSummary,
       todos,
+      agentProgress,
       termWidth,
       nowSec,
       env,

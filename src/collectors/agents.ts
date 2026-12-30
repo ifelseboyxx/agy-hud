@@ -1,7 +1,7 @@
 import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
 
 import { cleanAgentLabel } from '../core/activity-aggregate.ts';
-import { readRegularJsonObjectSync } from '../core/fs-utils.ts';
+import { readFdRange, readRegularJsonObjectSync } from '../core/fs-utils.ts';
 import { isPlainObject, nonEmptyStr, parseIsoTimestampSec } from '../core/guards.ts';
 import { resolveCliSubdirFile, resolveConversationId, sanitizeSessionId } from '../core/safe-path.ts';
 import { sanitizeTerminalLabel } from '../core/terminal-text.ts';
@@ -17,6 +17,10 @@ import type {
 
 const TAIL_READ_BYTES = 16384;
 const MAX_SWARM_ROSTER_BYTES = 1024 * 1024;
+// A subagent's transcript opens with its task; in real ones the sender sits within the first 3 KiB.
+const TASK_MESSAGE_READ_BYTES = 16 * 1024;
+const TASK_SENDER_RE = /\[Message\] timestamp=\S+ sender=(\S+)/;
+const MAX_SUBAGENT_DEPTH = 4;
 
 const WORKING_STATES: ReadonlySet<string> = new Set([
   '',
@@ -140,7 +144,7 @@ function memberSwarmState(cliHome: string, member: Record<string, unknown>): Age
   return 'working';
 }
 
-function loadSwarmEntries(cliHome: string, data: StatusLineData): AgentEntry[] | null {
+function loadSwarmMembers(cliHome: string, data: StatusLineData): Record<string, unknown> | null {
   const convId = resolveConversationId(data);
   if (convId === null) {
     return null;
@@ -150,12 +154,85 @@ function loadSwarmEntries(cliHome: string, data: StatusLineData): AgentEntry[] |
     return null;
   }
   const roster = readRegularJsonObjectSync(rosterPath, MAX_SWARM_ROSTER_BYTES);
-  if (roster === null || !isPlainObject(roster.members)) {
+  return roster !== null && isPlainObject(roster.members) ? roster.members : null;
+}
+
+/** A user's prompt opens any other transcript, and may itself quote such a message. */
+function findTaskSender(transcriptHead: string): string | null {
+  for (const line of transcriptHead.split('\n')) {
+    let step: unknown;
+    try {
+      step = JSON.parse(line);
+    } catch {
+      return null;
+    }
+    if (!isPlainObject(step) || step.type !== 'SYSTEM_MESSAGE' || typeof step.content !== 'string') {
+      return null;
+    }
+    const sender = TASK_SENDER_RE.exec(step.content)?.[1];
+    if (sender !== undefined) {
+      return sanitizeSessionId(sender);
+    }
+  }
+  return null;
+}
+
+function readParentConversationId(cliHome: string, convId: string): string | null {
+  const tpath = resolveCliSubdirFile(cliHome, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl');
+  if (tpath === null) {
+    return null;
+  }
+  try {
+    const fd = openSync(tpath, 'r');
+    try {
+      return findTaskSender(readFdRange(fd, 0, TASK_MESSAGE_READ_BYTES).toString('utf8'));
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+function isSubagentOf(cliHome: string, convId: string, candidateId: string): boolean {
+  let current = sanitizeSessionId(candidateId);
+  for (let depth = 0; current !== null && depth < MAX_SUBAGENT_DEPTH; depth += 1) {
+    current = readParentConversationId(cliHome, current);
+    if (current === convId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Tells whether an ID is the conversation, one of its swarm members or one of its subagents, each of which runs
+ * commands under an ID of its own. `null` when the conversation is unknown.
+ */
+export function createConversationMatcher(
+  cliHome: string,
+  data: StatusLineData,
+): ((candidateId: string) => boolean) | null {
+  const convId = resolveConversationId(data);
+  if (convId === null) {
+    return null;
+  }
+  const isSwarmMember = (candidateId: string): boolean =>
+    Object.values(loadSwarmMembers(cliHome, data) ?? {}).some(
+      (m) => isPlainObject(m) && nonEmptyStr(m.conversation_id) === candidateId,
+    );
+  return (candidateId) =>
+    candidateId === convId || isSwarmMember(candidateId) || isSubagentOf(cliHome, convId, candidateId);
+}
+
+function loadSwarmEntries(cliHome: string, data: StatusLineData): AgentEntry[] | null {
+  const members = loadSwarmMembers(cliHome, data);
+  if (members === null) {
     return null;
   }
 
   const entries: AgentEntry[] = [];
-  for (const [name, member] of Object.entries(roster.members)) {
+  for (const [name, member] of Object.entries(members)) {
     if (!isPlainObject(member)) {
       continue;
     }

@@ -48,6 +48,15 @@ The default (`full`) layout renders active mode, identity and performance metric
 - **Context & Quota (`usage`)** — color-coded Context Budget bar (`used/budget`) combining local and server-reported input pressure with host-aligned compaction estimates (`~used/max`) and compaction counter (`cmp:N` once compacted), alongside human-readable `Gemini` / `Claude/GPT` remaining quotas (`left`, integer percentages with `<1%`/`99%`/`100%` edge accuracy, compact `4d6h` resets, and conditional Quota Pace depletion forecast `~0% <eta>` / `!`)
 - **Activity (`tools`, `skills`, `mcps`, `agents`, `todos`, or `activity`)** — running and completed tools, loaded skills and MCP servers, `/swarm` and subagent chips (`◐` working, `◌` waiting), and todo progress; width-packed with clickable OSC 8 `+N more` (or `· snapshot`) links
 
+### Dispatched agents
+
+When your session starts a tool that dispatches coding agents and writes [Agent Progress v1](docs/host-contracts.md#5-agent-progress-v1-srccollectorsagent-progressts-srcrenderagent-progress-linests) files, up to three of those jobs appear below the HUD under every preset, with nothing to configure. Runs started by another client or another conversation stay out. The rows disappear 30 seconds after the dispatch closes. Antigravity CLI redraws the status line only when its session changes, so an idle session keeps the last frame.
+
+```text
+  ◐ Gemini Rewrite intro 03:42 · run pnpm test · 17 steps · 4s ago
+  ◌ Kimi Check facts 02:10 · read SOURCES.md · quiet 1m35s
+```
+
 ### Presets
 
 | Preset | Default Lines | Inline Segments | Best For |
@@ -67,7 +76,7 @@ Requires **Node.js `^22.20.0 || >=24.0.0`** on macOS, Linux, or Windows. Zero bu
 agy plugin install https://github.com/ifelseboyxx/agy-hud
 
 # Or pin a specific release tag (single-segment semver tag only; never pass .zip archives)
-agy plugin install https://github.com/ifelseboyxx/agy-hud/tree/v0.3.0
+agy plugin install https://github.com/ifelseboyxx/agy-hud/tree/v0.4.0
 ```
 
 Start `agy` and activate the terminal status line in one step (hot-reloads immediately, no restart needed):
@@ -268,7 +277,7 @@ Inside a live CLI session, run `/statusline delete` to immediately clear the act
 
 | Surface | Reads from | Delivered via |
 | :--- | :--- | :--- |
-| **Terminal HUD** (`dist/hud.mjs`) | `statusLine` stdin, `hud-config.json`, transcripts, SQLite/WAL, `/swarm`, cached Git | ANSI lines pinned below the CLI prompt |
+| **Terminal HUD** (`dist/hud.mjs`) | `statusLine` stdin, `hud-config.json`, transcripts, SQLite/WAL, `/swarm`, cached Git, Agent Progress files | ANSI lines pinned below the CLI prompt |
 | **OSC 8 Snapshot** | Same live collector pass (digest-gated) | Lazy `0o600` Markdown file in `<cliHome>/cache/` |
 | **CLI & Popup** (`agy-hud` / `-p`) | CLI session index, transcripts, and SQLite/WAL DBs | Structured terminal output, `-p` overlay, or JSON |
 
@@ -276,7 +285,7 @@ More detail is in [docs/architecture.md](docs/architecture.md) and [docs/host-co
 
 ## Security and reliability
 
-- **Local-only, zero network calls** — reads only `statusLine` stdin JSON, local CLI session files, local Git metadata (`--no-optional-locks`), and (during profile commands) `~/.gemini/config`; USD/CNY conversion is 100% offline
+- **Local-only, zero network calls** — reads only `statusLine` stdin JSON, local CLI session files, local Git metadata (`--no-optional-locks`), Agent Progress files, and (during profile commands) `~/.gemini/config`; USD/CNY conversion is 100% offline
 - **Zero runtime dependencies** — compiled into 5 standalone unhashed ESM/type files (`dist/hud.mjs`, `dist/cli.mjs`, `dist/index.mjs`, `dist/index.d.mts`, `dist/types.d.mts`) using only Node built-ins (`node:sqlite`, `node:fs`, `node:child_process`) and a pure-TypeScript Protobuf decoder
 - **Read-only DB access & path containment** — CLI SQLite and WAL files are read strictly read-only (short-lived private `os.tmpdir()` snapshot copies opened read-only / `?immutable=1` with bounded copy size and deadlines, 50 ms SQLite timeout, zero writes to database directories); caches stay in `<cliHome>/cache` (`0o600`), and session/transcript/skill paths are validated against trusted roots
 - **Ownership-gated writes & atomic rollback** — `settings.json` goes through a single locked writer (`src/cli/installer/settings.ts`); command shims carry `agy-hud-shim:v1` headers and pass a 5 s `--help` smoke check without touching shell rc files or the Windows Registry; corrupt user JSON fails closed without being overwritten, and failed `install`/`wire` transactions roll back atomically

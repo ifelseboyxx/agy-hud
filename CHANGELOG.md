@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.4.0] - 2026-12-30
+
+### Highlights
+
+- Coding agents dispatched from the current conversation (for example Codex or Claude runs) now appear live below the status line: agent, task, elapsed time, current action and last activity or outcome, for any tool that writes [Agent Progress v1](https://github.com/ifelseboyxx/agy-hud/blob/main/docs/host-contracts.md) files.
+
+### Added
+
+- **hud**: show live progress of the coding agents this conversation dispatched under every preset, read from Agent Progress v1 files (`$AGENT_PROGRESS_DIR` or `${XDG_STATE_HOME:-~/.local/state}/agent-progress/`) with up to three job rows and an overflow row. Runs started by another client or another conversation stay hidden, and runs that do not name one are shown. ([e560625](https://github.com/ifelseboyxx/agy-hud/commit/e560625b0a50ca840b0c6de50857644e9ad97533))
+
+### Fixed
+
+- **scripts**: retry transient lock errors when refreshing retired chunk mtime ([d5b0888](https://github.com/ifelseboyxx/agy-hud/commit/d5b088856c80397a6391dd565785d933e82dbaff))
+
 ## [v0.3.0] - 2026-12-15
 
 ### Highlights
@@ -132,7 +146,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Configuration, Profiles & Safe Installer (`dist/cli.mjs`, `scripts/install.mjs`)**: Interactive two-tier `configure -i` TUI, deterministic offline `preview`, sanitized `export-profile` / `import-profile`, unified `/hud` skill, read-only `doctor` CLI storage health diagnostics, ownership-gated `wire` / `unwire` / `--purge`, and atomic rollback on failure.
 - **Zero-Build Distribution & Release Pipeline**: Standalone 5-file `dist/` build with `100755` executable modes, `pnpm dist:check`, `pnpm validate:plugin`, and zero-dependency `pnpm release` workflow (`prepare` / `tag` / `notes`).
 
-[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/ifelseboyxx/agy-hud/compare/v0.4.0...HEAD
+[v0.4.0]: https://github.com/ifelseboyxx/agy-hud/compare/v0.3.0...v0.4.0
 [v0.3.0]: https://github.com/ifelseboyxx/agy-hud/compare/v0.2.2...v0.3.0
 [v0.2.2]: https://github.com/ifelseboyxx/agy-hud/compare/v0.2.1...v0.2.2
 [v0.2.1]: https://github.com/ifelseboyxx/agy-hud/compare/v0.2.0...v0.2.1

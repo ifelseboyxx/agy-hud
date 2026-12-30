@@ -48,6 +48,15 @@ Antigravity 在执行任务时，你往往想一眼看清当前模型与思考�
 - **上下文与配额（`usage`）** — 随占用变色的有效上下文预算进度条（结合服务端实测输入预警提前压缩，并按宿主同口径估算压缩后占用 `~used/max` 与压缩计数 `cmp:N`），以及直观的 `Gemini` / `Claude/GPT` 剩余配额（显式 `left`、整数百分比含 `<1%`/`99%`/`100%` 边界精度、紧凑 `4d6h` 重置倒计时及按需显示的配额消耗预测 `~0% <eta>` / `!`）
 - **活动行（`tools`、`skills`、`mcps`、`agents`、`todos`）与摘要行（`activity`）** — 运行中与已完成工具、已加载 Skills 与 MCP 服务、`/swarm` 与子代理芯片（`◐` 工作中、`◌` 等待中）及待办进度；超宽时折叠为支持 OSC 8 点击直达的 `+N more`（或 `· snapshot`）
 
+### 外派任务进度
+
+当前会话通过工具派出编程代理、该工具写入 [Agent Progress v1](docs/host-contracts.md#5-agent-progress-v1-srccollectorsagent-progressts-srcrenderagent-progress-linests) 进度文件时，HUD 会在末尾追加最多三条任务，所有预设都显示，无需配置；其他客户端或其他会话派出的不显示；派发结束 30 秒后自动消失。Antigravity CLI 只在会话有变化时重绘状态栏，会话空闲时会停在最后一帧。
+
+```text
+  ◐ Gemini Rewrite intro 03:42 · run pnpm test · 17 steps · 4s ago
+  ◌ Kimi Check facts 02:10 · read SOURCES.md · quiet 1m35s
+```
+
 ### 展示预设
 
 | 预设 | 默认启用行（`lines`） | 行内片段（`segments`） | 适用场景 |
@@ -67,7 +76,7 @@ Antigravity 在执行任务时，你往往想一眼看清当前模型与思考�
 agy plugin install https://github.com/ifelseboyxx/agy-hud
 
 # 或锁定到具体发布版本（仅支持单段 semver 标签，切勿向 agy plugin install 传入 .zip 压缩包）
-agy plugin install https://github.com/ifelseboyxx/agy-hud/tree/v0.3.0
+agy plugin install https://github.com/ifelseboyxx/agy-hud/tree/v0.4.0
 ```
 
 启动 `agy`，一步激活终端状态栏（热重载立即生效，无需重启）：
@@ -268,7 +277,7 @@ agy plugin uninstall agy-hud
 
 | 端面 | 读取来源 | 呈现方式 |
 | :--- | :--- | :--- |
-| **终端 HUD**（`dist/hud.mjs`） | `statusLine` stdin、`hud-config.json`、会话记录、SQLite/WAL、`/swarm`、缓存 Git | 常驻 CLI 输入框下方的 ANSI 状态行 |
+| **终端 HUD**（`dist/hud.mjs`） | `statusLine` stdin、`hud-config.json`、会话记录、SQLite/WAL、`/swarm`、缓存 Git、Agent Progress 文件 | 常驻 CLI 输入框下方的 ANSI 状态行 |
 | **OSC 8 快照** | 同一次实时采集结果（按内容摘要门控） | 写入 `<cliHome>/cache/` 的 `0o600` Markdown |
 | **CLI 与弹层**（`agy-hud` / `-p`） | CLI 会话索引、会话记录与 SQLite/WAL 数据库 | 终端快照、单键交互弹层或结构化 JSON |
 
@@ -276,7 +285,7 @@ agy plugin uninstall agy-hud
 
 ## 安全与可靠性
 
-- **纯本地边界，零网络请求** — 仅读取 `statusLine` stdin JSON、本地 CLI 会话文件、本地 Git 状态（`--no-optional-locks`）及（迁移命令中的）`~/.gemini/config`；美元/人民币换算 100% 离线
+- **纯本地边界，零网络请求** — 仅读取 `statusLine` stdin JSON、本地 CLI 会话文件、本地 Git 状态（`--no-optional-locks`）、Agent Progress 文件及（迁移命令中的）`~/.gemini/config`；美元/人民币换算 100% 离线
 - **零运行时依赖** — 构建为 5 个固定无哈希独立 ESM/类型文件（`dist/hud.mjs`、`dist/cli.mjs`、`dist/index.mjs`、`dist/index.d.mts`、`dist/types.d.mts`），仅使用 Node.js 内置模块与纯 TypeScript Protobuf 解码器
 - **只读数据库访问与路径隔离** — CLI SQLite 与 WAL 文件严格只读（统一拷贝至私有 `os.tmpdir()` 临时隔离副本后只读 / `?immutable=1` 打开，并受拷贝体积与超时上界约束，50 ms SQLite 超时，对数据库目录零写入）；所有缓存收口于 `<cliHome>/cache`（`0o600`），会话、记录与 Skill 路径均经可信根目录校验
 - **归属校验与原子回滚** — `settings.json` 由单一带锁模块（`src/cli/installer/settings.ts`）写入；命令启动器携带 `agy-hud-shim:v1` 归属头并在 `wire`/`install` 时执行 5 秒 `--help` 冒烟门禁，绝不改写 shell rc 或 Windows 注册表；损坏的 JSON 报错并原样保留，失败事务按字节校验原子回滚
