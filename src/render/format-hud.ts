@@ -1,3 +1,4 @@
+import type { AgentProgressJob } from '../agent-progress-types.ts';
 import { resolveEffectiveContextUsed } from '../core/context-breakdown.ts';
 import { isFiniteNum } from '../core/guards.ts';
 import { resolveEffectiveHudConfig } from '../core/hud-config.ts';
@@ -12,6 +13,7 @@ import type {
   TranscriptActivity,
 } from '../types.ts';
 import { formatTodosLine } from './activity-lines.ts';
+import { formatAgentProgressLines } from './agent-progress-lines.ts';
 import { DEFAULT_TERM_WIDTH } from './ansi.ts';
 import { type ColorLevel, detectColorLevel } from './effort-style.ts';
 import {
@@ -30,6 +32,7 @@ export interface FormatHudLinesInput {
   readonly activity: TranscriptActivity | null;
   readonly agentsSummary: AgentsSummary | null;
   readonly todos: TodoSummary | null;
+  readonly agentProgress?: readonly AgentProgressJob[];
   readonly termWidth?: number;
   readonly nowSec: number;
   readonly colorLevel?: ColorLevel;
@@ -106,5 +109,7 @@ export function formatHudLines(input: FormatHudLinesInput): string[] {
       rendered.push(line);
     }
   }
+  // Outside the configurable line list: progress has to show under every preset.
+  rendered.push(...formatAgentProgressLines(input.agentProgress ?? [], input.nowSec, termWidth));
   return rendered;
 }

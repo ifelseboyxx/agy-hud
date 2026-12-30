@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- **hud**: show live progress of the coding agents this conversation dispatched under every preset, read from Agent Progress v1 files (`$AGENT_PROGRESS_DIR` or `${XDG_STATE_HOME:-~/.local/state}/agent-progress/`) with up to three job rows and an overflow row.
+
 ## [v0.3.0] - 2026-12-15
 
 ### Highlights
